@@ -2,6 +2,21 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-11-29 | Declare the FS viewer source service and request handler. | Enable viewer navigation from plug-in file systems. | | gpt-6.2-sol |
+// | 2026-11-26 | Reserve the history Hot Path icon index. | Use the shared menu image lists. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-25 | Keep protected viewer parameters beside Branch View admission. | One declaration serves scoped reads and generated-report navigation. | https://github.com/KRtkovo-eu-AI/salamander/pull/843 | Grok 4.7 |
+// | 2026-11-20 | Declare generated-report dispatch and enumeration identity. | Preserve UnISO report navigation from its source list. | | gpt-6.2-sol |
+// | 2026-11-20 | Admit bundled PictView in Branch View. | Preserve panel image identity and existing viewer restrictions. |  | gpt-6.2-sol |
+// | 2026-11-15 | Explain protected operation interfaces. | Document scoped panel reads and deferred destinations. | #731 | GPT-6 |
+// | 2026-11-12 | Carry owned protected panel viewer state. | Validate the source after modal dispatch. | #731 | GPT-6 (Codex) |
+// | 2026-11-10 | Expose optional deferral after a target directory create denial. | Keep plugin and ordinary target parsing on their existing path. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Return Find editor preparation to its window thread. | Keep the synchronous request free of cross-thread consent dialogs. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Carry Find editor owner and item attributes. | Keep the F4 prompt tied to the selected Find result. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Pass the selected Find row attributes. | Keep protected snapshots limited to supported file types. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Pass the Find owner and verified viewer identity. | Keep the F3 dispatch tied to the selected result and its window. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Declare the protected panel context for the internal viewer. | Bind viewer consent to the selected file inside a protected listing. | #731 | Codex |
+// | 2026-11-09 | Reserve a progress caption activity message. | Keep broker status separate from ordinary progress updates. | | GPT-6.1 Sol (Codex) |
+// | 2026-11-08 | Accept a verified panel path in the internal viewer dispatcher. | Other entry points keep their current access behavior. | | GPT-6.1 Sol (Codex) |
 // | 2026-11-04 | Stop Ctrl+arrow on both sides of spaces too. | Spaces were still skipped while punctuation already stopped before and after. | | Composer |
 // | 2026-11-04 | Describe punctuation runs as edit word boundaries. | Ctrl+arrow now stops around every punctuation and symbol run. | | Grok 4.7 |
 // | 2026-11-04 | Rename the product to Open Samandarin. | Distinguish this community fork from upstream Open Salamander. | https://github.com/KRtkovo-eu-AI/salamander/issues/776 | Grok 4.7 |
@@ -446,9 +461,13 @@ BOOL SalParsePath(HWND parent, char* path, int& type, BOOL& isDir, char*& second
 // se focus) a aktualni cesta je windowsova (cesta je v 'curDiskPath'); 'mask' je na vystupu
 // ukazatel na operacni masku do bufferu 'path'; pokud je v ceste chyba, vraci metoda FALSE,
 // problem uz byl uzivateli ohlasen
+// The caller may defer an inaccessible destination to the scoped UAC transfer;
+// ordinary path parsing continues to use its existing behavior by default.
+using SalDeferredDirectory = bool (*)(void*, const char*, size_t);
 BOOL SalSplitWindowsPath(HWND parent, const char* title, const char* errorTitle, int selCount,
                          char* path, char* secondPart, BOOL pathIsDir, BOOL backslashAtEnd,
-                         const char* dirName, const char* curDiskPath, char*& mask, int pathBufSize);
+                         const char* dirName, const char* curDiskPath, char*& mask, int pathBufSize,
+                         SalDeferredDirectory defer = nullptr, void* deferContext = nullptr);
 
 // ziska z cilove cesty existujici cast a operacni masku; pripadnou neexistujici cast rozpozna; pri
 // uspechu vraci TRUE, relativni cestu k vytvoreni (v 'newDirs'), existujici cilovou cestu (v 'path';
@@ -656,9 +675,18 @@ void RemoveEmptyDirs(const char* dir);
 // vykona rutina pro otevirani vieweru - pouziva se v CFilesWindow::ViewFile a
 // CSalamanderForViewFileOnFS::OpenViewer; dalsi vyuziti se neocekava, proto nejsou
 // popsany parametry a navratove hodnoty
+// Optional viewer context keeps the selected protected identity and its
+// listing session tied to the invoking panel or Find result.
+namespace UacF7 { class ElevatedEditor; class ListingSession; class PreparedLeaf; }
+
 BOOL ViewFileInt(HWND parent, const char* name, BOOL altView, DWORD handlerID, BOOL returnLock,
                  HANDLE& lock, BOOL& lockOwner, BOOL addToHistory, int enumFileNamesSourceUID,
-                 int enumFileNamesLastFileIndex);
+                 int enumFileNamesLastFileIndex, BOOL fromBranchView = FALSE,
+                 const std::wstring* protectedCandidate = nullptr,
+                 UacF7::ListingSession* protectedListing = nullptr,
+                 const UacF7::PreparedLeaf* foundView = nullptr, bool deniedParent = false,
+                 const UacF7::PreparedLeaf* panelView = nullptr,
+                 bool (*panelStillCurrent)(void*) = nullptr, void* panelContext = nullptr);
 
 // prevede string ('str' o delce 'len') na unsigned __int64 (muze predchazet
 // znamenko '+'; ignoruje white-spaces na zacatku a konci retezce);
@@ -1045,9 +1073,24 @@ struct COpenViewerData
     char* FileName;
     int EnumFileNamesSourceUID;
     int EnumFileNamesLastFileIndex;
+    // Carry the Find owner and selected identity through synchronous UI dispatch.
+    HWND FindOwner = nullptr;
+    DWORD FoundAttributes = INVALID_FILE_ATTRIBUTES;
+    const UacF7::PreparedLeaf* FoundView = nullptr;
 };
 
 //
+// Context for the synchronous WM_USER_EDITFILE from Find.
+struct COpenEditorData
+{
+    char* FileName;
+    DWORD Attributes;
+    UacF7::ElevatedEditor& Editor;
+    DWORD DirectoryError = ERROR_SUCCESS;
+    bool NeedsConsent = false;
+    bool UntrustedEditor = false;
+};
+
 // ****************************************************************************
 
 #define WM_USER_REFRESH_DIR WM_APP + 100   // [BOOL setRefreshEvent, time]
@@ -1056,6 +1099,7 @@ struct COpenViewerData
 #define WM_USER_SETDIALOG WM_APP + 103 // [CProgressData *data, 0] \
                                        // nebo [0, 0] - setprogress
 #define WM_USER_DIALOG WM_APP + 104    // [int dlgID, void *data]
+#define WM_USER_UAC_PROGRESS_ACTIVE (WM_APP + 426) // [bool active, 0]
 
 // icon reader prave nacetl ikonu, vlozil ji do iconcache a rika to panelu
 // bezicimu v hlavnim threadu, aby se mohl prekreslit a ikonku zazalohovat do asociaci
@@ -1158,7 +1202,7 @@ struct COpenViewerData
 
 // prikazy pro hlavni thread (v jinem threadu je nelze spoustet) - vyuziva Find dialog (bezi ve svem threadu)
 #define WM_USER_VIEWFILE WM_APP + 190     // [COpenViewerData *, altView] - otevreni souboru v (alternate) vieweru
-#define WM_USER_EDITFILE WM_APP + 191     // [name, 0] - otevreni souboru v editoru
+#define WM_USER_EDITFILE WM_APP + 191     // [COpenEditorData*, 0] - open Find result in editor
 #define WM_USER_VIEWFILEWITH WM_APP + 192 // [COpenViewerData *, handlerID] - otevreni souboru ve vybranem vieweru
 #define WM_USER_EDITFILEWITH WM_APP + 193 // [name, handlerID] - otevreni souboru ve vybranem editoru
 
@@ -1213,6 +1257,7 @@ struct COpenViewerData
 
 #define WM_USER_TREEVIEW_ASYNC_DONE WM_APP + 420 // [0, CTreeViewAsyncLoadData*] - asynchronni nacteni obsahu slozky dokonceno
 #define WM_USER_EXPLORER_SORT_DONE WM_APP + 421  // [0, CExplorerSortAsyncData*] - Explorer property values for startup sorting are ready
+#define WM_USER_OPEN_VIEWER_REPORT (WM_APP + 423) // [success, CViewerReportRequest*] request to main window and result to viewer
 #define WM_USER_PANELTAB_CONTEXTCOMMAND WM_APP + 422 // [0, 0] - detach/move after the tab control finishes NM_RCLICK
 
 // states for Shift+F1 help mode
@@ -2146,7 +2191,9 @@ extern DWORD EnablerRightUnlockTab;       // can a tab in the right panel be unl
 #define IDX_TB_COMMANDPROMPT 87     // Command Prompt
 #define IDX_TB_WINDOWSTERMINAL 88   // Windows Terminal
 
-#define IDX_TB_FD 89 // first "dynamic added" index
+#define IDX_TB_HISTORYHOTPATH 89   // Saved Hot Path in working directory history
+
+#define IDX_TB_FD 90 // first "dynamic added" index
 // nasledujici ikony budou pridany k bitmape dynamicky
 // a nektere budou nacteny z shell32.dll
 
@@ -2197,7 +2244,7 @@ int GetWMCommandFromSalCmd(int salCmd);
 //******************************************************************************
 
 // pocet polozek v poli SalamanderConfigurationRoots
-#define SALCFG_ROOTS_COUNT 99
+#define SALCFG_ROOTS_COUNT 100
 
 void FormatConfigDisplayName(const char* root, const char* version, char* buffer, size_t bufferChars);
 
@@ -2244,6 +2291,18 @@ enum CFileNamesEnumRequestType
     fnertSetSelection, // nastavujeme oznaceni souboru ve zdroji
 };
 
+inline constexpr wchar_t ViewerReportRequestProperty[] = L"OpenSamandarin.ViewerReportRequest";
+
+struct CViewerReportRequest
+{
+    HWND ViewerWindow;
+    HANDLE Ticket;
+    std::string PluginID;
+    std::wstring SourcePath;
+    int SourceUID;
+    int SourceIndex;
+};
+
 struct CFileNamesEnumData
 {
     // pozadavek:
@@ -2255,6 +2314,7 @@ struct CFileNamesEnumData
     BOOL PreferSelected;
     BOOL OnlyAssociatedExtensions;
     CPluginInterfaceAbstract* Plugin; // pouziva se pri 'OnlyAssociatedExtensions'==TRUE, oznacuje pro jaky plugin filtrovat jmena souboru ('Plugin'==NULL = interni viewer)
+    std::string ReportPluginID;
     std::wstring FileName;
     BOOL Select;
     BOOL TimedOut; // TRUE pokud uz na vysledek nikdo neceka (zbytecne provadet hledani jmena)
@@ -2352,16 +2412,20 @@ BOOL SetSelectionOnFileNameForViewer(int srcUID, int lastFileIndex, const char* 
 BOOL GetNextFileNameForViewerW(int srcUID, int* lastFileIndex, const wchar_t* lastFileName,
                               BOOL preferSelected, BOOL onlyAssociatedExtensions,
                               std::wstring* fileName, BOOL* noMoreFiles, BOOL* srcBusy,
-                              CPluginInterfaceAbstract* plugin);
+                              CPluginInterfaceAbstract* plugin, const char* reportPluginID = NULL);
 BOOL GetPreviousFileNameForViewerW(int srcUID, int* lastFileIndex, const wchar_t* lastFileName,
                                   BOOL preferSelected, BOOL onlyAssociatedExtensions,
                                   std::wstring* fileName, BOOL* noMoreFiles, BOOL* srcBusy,
-                                  CPluginInterfaceAbstract* plugin);
+                                  CPluginInterfaceAbstract* plugin, const char* reportPluginID = NULL);
+BOOL IsViewerFileSourceAvailable(int srcUID);
 BOOL IsFileNameForViewerSelectedW(int srcUID, int lastFileIndex, const wchar_t* lastFileName,
                                  BOOL* isFileSelected, BOOL* srcBusy);
 BOOL SetSelectionOnFileNameForViewerW(int srcUID, int lastFileIndex, const wchar_t* lastFileName,
                                      BOOL select, BOOL* srcBusy);
 CSalamanderViewerEnumerationAbstract* GetViewerEnumerationService();
+class CSalamanderFSViewerSourceAbstract;
+CSalamanderFSViewerSourceAbstract* GetFSViewerSourceService();
+void HandleFSViewerEnumeration(int requestUID);
 
 // zmeni zdroji (panelu nebo Findu) UID (negeneruje nove, aktualizuje pole
 // FileNamesEnumSources a vrati nove UID v 'srcUID')

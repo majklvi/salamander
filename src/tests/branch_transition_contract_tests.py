@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # | Date | Summary | Reason | Ticket | Model |
+# | 2026-11-26 | Keep the Branch history assertion on the updated loader. | The loader now reports whether a history was saved. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+# | 2026-11-25 | Keep protected Branch lifetime checks beside PictView admission. | Transition gates still cover deletion identity and bundled viewers. | https://github.com/KRtkovo-eu-AI/salamander/pull/843 | Grok 4.7 |
+# | 2026-11-20 | Admit bundled PictView in Branch View. | Preserve panel image identity and existing viewer restrictions. |  | gpt-6.2-sol |
+# | 2026-11-11 | Check the current Branch View path and generation guards. | Cover exact deletion and reject a stale row after consent. | #731 | GPT-6.1 Sol |
+# | 2026-11-08 | Check the shared Shell recycle flags. | Keep recycling and permanent deletion separate. | | GPT-6.1 Sol (Codex) |
 # | 2026-11-13 | Verify English strings through the host RC chain. | Do not expect duplicate fallback literals in salamand.rc. | | openrouter/openai/gpt-6-luna-pro |
 # | 2026-11-07 | Require the hidden/system filter command in Branch View. | Catch a blocked Ctrl+H before the existing refresh handler. | | GPT-6 (Codex) |
 """Transition gates expose only accepted Branch integrations."""
@@ -32,7 +37,7 @@ class BranchTransitionContracts(unittest.TestCase):
   text=source('mainwnd3.cpp');start=text.index('CFilesWindow* branchCommandPanel');part=text[start:]
   self.assertLess(part.index('!BranchReadOnlyCommandAllowed(LOWORD(wParam))'),part.index('if (HelpMode'))
   gate=function('mainwnd3.cpp','static bool BranchReadOnlyCommandAllowed(')
-  for forbidden in ('CM_VIEW_WITH','CM_EDIT_WITH','CM_CLIPPASTELINKS'):
+  for forbidden in ('CM_EDIT_WITH','CM_CLIPPASTELINKS'):
    self.assertNotIn('case '+forbidden+':',gate)
   for allowed in ('CM_OPEN','CM_VIEW','CM_ALTVIEW','CM_EDIT','CM_BRANCH_OPENPARENT','CM_RENAMEFILE','CM_COPYFILES','CM_MOVEFILES','CM_DELETEFILES','CM_PROPERTIES','CM_CLIPCOPY','CM_CLIPCUT','CM_CLIPPASTE','CM_PACK','CM_UNPACK','CM_CONTEXTMENU','CM_TOGGLEHIDDENFILES'):
    self.assertIn('case '+allowed+':',gate)
@@ -117,7 +122,7 @@ class BranchTransitionContracts(unittest.TestCase):
   self.assertIn('::IsTheSamePath(PathOrArchiveOrFSName, item.PathOrArchiveOrFSName)',same)
   self.assertNotIn('MAX_PATH',same)
   save=function('salamdr3.cpp','void CPathHistory::SaveToRegistry(')
-  load=function('salamdr3.cpp','void CPathHistory::LoadFromRegistry(')
+  load=function('salamdr3.cpp','BOOL CPathHistory::LoadFromRegistry(')
   self.assertIn('saveNavigationState && item->Type == 0',save)
   self.assertIn('type == 0 && loadNavigationState',load)
   self.assertIn('width >= 40 && width <= 10000',load)
@@ -152,10 +157,12 @@ class BranchTransitionContracts(unittest.TestCase):
   confirm=function('fileswn8.cpp','static void AppendConfirmDeleteExtInfo(')
   self.assertIn('panel->GetItemRelativePathW(*file)',confirm)
   builder=function('fileswn6.cpp','BOOL CFilesWindow::BuildScriptMain(')
-  self.assertIn('!IsBranchView() && type == atDelete && selCount <= 1',builder)
+  self.assertIn('!IsBranchView() && type == atDelete && !permanentDelete && selCount <= 1',builder)
+  exact=builder[builder.index('            if (permanentDelete)'):]
+  self.assertLess(exact.index('useDOSName = nullptr;'),exact.index('PrepareListedDeleteSource('))
  def test_branch_recycle_keeps_force_policy_and_checks_setup_failures(self):
   part=function('fileswn8.cpp','BOOL CFilesWindow::DeleteThroughRecycleBin(')
-  self.assertIn('result = operation->SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | FOFX_EARLYFAILURE)',part)
+  self.assertIn('result = operation->SetOperationFlags(OperationRecycleFlags)',part)
   self.assertIn('result = operation->SetOwnerWindow',part)
   self.assertIn('result = operation->GetAnyOperationsAborted',part)
   self.assertIn('GetBranchViewFileByCacheKey(GetItemCacheKeyPtr(*file)) != file',part)
@@ -174,25 +181,36 @@ class BranchTransitionContracts(unittest.TestCase):
   self.assertIn('GetBranchViewFileByCacheKey(data->Panel->GetItemCacheKeyPtr(file)) != &file',paths)
   self.assertIn('if (path.empty())',paths)
  def test_rename_requires_current_metadata_and_preserves_modal_identity(self):
-  for marker in ('void CFilesWindow::RenameFile(', 'void CFilesWindow::QuickRenameBegin(', 'void CFilesWindow::RenameFileInternalW(', 'BOOL CFilesWindow::HandeQuickRenameWindowKey('):
+  for marker in ('void CFilesWindow::RenameFile(', 'void CFilesWindow::QuickRenameBegin(', 'BOOL CFilesWindow::HandeQuickRenameWindowKey('):
    part=function('fileswn5.cpp',marker)
    self.assertIn('GetBranchViewFileByCacheKey(GetItemCacheKeyPtr(*f)) != f',part)
   part=function('fileswn5.cpp','void CFilesWindow::RenameFile(')
   self.assertIn('GetBranchViewFileByCacheKey(renameIdentity.c_str()) != f',part)
   rename=function('fileswn5.cpp','void CFilesWindow::RenameFileInternalW(')
+  self.assertIn('GetBranchViewGeneration() == branchGeneration',rename)
+  self.assertIn('GetBranchViewFileByCacheKey(branchKey.c_str()) == f',rename)
+  self.assertLess(rename.index('if (!rowIsCurrent())'),rename.index('MoveFileExW('))
+  self.assertLess(rename.rindex('if (!rowIsCurrent())'),rename.index('BranchItemRenamed('))
   self.assertEqual(rename.count('BranchItemRenamed(oldNameKey, *f, oldFullPath)'),3)
   self.assertEqual(rename.count('SleepIconCacheThread()'),3)
   self.assertEqual(rename.count('WakeupIconCacheThread()'),3)
  def test_view_and_edit_require_current_metadata_before_full_path(self):
-  for marker in ('void CFilesWindow::ViewFile(', 'void CFilesWindow::EditFile('):
-   part=function('fileswn5.cpp',marker)
-   self.assertLess(part.index('GetBranchViewFileByCacheKey(GetItemCacheKeyPtr(*f)) != f'),part.index('GetItemFullPathW(*f)'))
+  view=function('fileswn5.cpp','void CFilesWindow::ViewFile(')
+  self.assertLess(view.index('GetBranchViewFileByCacheKey(GetItemCacheKeyPtr(*f)) != f'),view.index('GetItemFullPathW(*f)'))
+  edit=function('fileswn5.cpp','void CFilesWindow::EditFile(')
+  self.assertLess(edit.index('GetBranchViewFileByCacheKey(key) != f'),edit.index('GetItemFullPathW(*f)'))
+  self.assertLess(edit.index('branchGeneration != GetBranchViewGeneration()'),edit.index('LaunchElevatedFileEdit('))
  def test_plugin_viewer_policy_precedes_the_dispatch(self):
-  part=function('fileswn5.cpp','void CFilesWindow::ViewFile(')
-  self.assertLess(part.index('// S27a transition:'),part.index('ViewFileInt('))
-  self.assertIn('viewer->ViewerType == VIEWER_INTERNAL || viewer->ViewerType == VIEWER_EXTERNAL',part)
-  self.assertIn('if (!allowed) return;',part)
-  self.assertNotIn('CanViewFile(',part)
+  entry=function('fileswn5.cpp','void CFilesWindow::ViewFile(')
+  self.assertIn('enumFileNamesSourceUID, enumFileNamesLastFileIndex, IsBranchView()',entry)
+  self.assertNotIn('CanViewFile(',entry)
+  part=function('fileswn5.cpp','BOOL ViewFileInt(')
+  self.assertLess(part.index('fromBranchView && handlerID != 0xFFFFFFFF && viewer == NULL'),part.index('FindUserViewerAssociation('))
+  self.assertLess(part.index('!BranchViewerAllowed('),part.index('plugin->CanViewFile('))
+  self.assertLess(part.index('if (fromBranchView && viewer != NULL)'),part.index('plugin->ViewFile('))
+  routing=function('mainwnd3.cpp','static bool BranchReadOnlyCommandAllowed(')
+  self.assertIn('case CM_VIEW_WITH:',routing)
+  self.assertIn('command >= CM_VIEWWITH_MIN && command <= CM_VIEWWITH_MAX',routing)
  def test_parent_navigation_rejects_missing_identity(self):
   part=function('branch_view.cpp','BOOL CFilesWindow::OpenBranchItemDirectory()')
   self.assertLess(part.index('GetBranchViewFileByCacheKey('),part.index('ChangePathToDiskW('))
@@ -268,7 +286,6 @@ class BranchTransitionContracts(unittest.TestCase):
   gate=function('mainwnd3.cpp','static bool BranchReadOnlyCommandAllowed(')
   for first,last in (('ACTIVEMODE_1','ACTIVEMODE_10'),('LEFTMODE_1','LEFTMODE_10'),('RIGHTMODE_1','RIGHTMODE_10'),('ACTIVEEXTRAMODE_MIN','ACTIVEEXTRAMODE_MAX'),('LEFTEXTRAMODE_MIN','LEFTEXTRAMODE_MAX'),('RIGHTEXTRAMODE_MIN','RIGHTEXTRAMODE_MAX'),('LEFTSORTBY_MIN','LEFTSORTBY_MAX'),('RIGHTSORTBY_MIN','RIGHTSORTBY_MAX')):
    self.assertIn('command >= CM_'+first+' && command <= CM_'+last,gate)
-  self.assertNotIn('command >= CM_VIEWWITH_MIN',gate)
   self.assertNotIn('command >= CM_EDITWITH_MIN',gate)
   self.assertIn('return false;',gate)
  def test_program_broker_keeps_windows_execution_and_no_security_retry(self):

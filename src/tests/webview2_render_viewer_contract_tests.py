@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 # | Date | Summary | Reason | Ticket | Model |
+# | 2026-11-28 | Regress direct local PDF navigation. | Use WebView2's file-URL path for PDFs instead of the failing virtual-host mapping. | https://github.com/KRtkovo-eu-AI/salamander/issues/884 | openrouter/openai/gpt-6-luna-pro |
+# | 2026-11-27 | Regress PDF Find-bar Escape ordering. | Parse the raw Find open/close messages so the first Escape closes Find and the next closes the viewer. | | openrouter/openai/gpt-6-luna-pro |
+# | 2026-11-27 | Guard independent viewer activation and taskbar behavior. | Prevent the shared viewer from staying above its host when the user switches windows. | https://github.com/KRtkovo-eu-AI/salamander/issues/866 | openrouter/openai/gpt-6-luna-pro |
 # | 2026-11-08 | Guard the shared viewer taskbar window style. | WebView2 render, PrismSharp, and JSON Viewer must keep independent taskbar buttons. |  | openai/gpt-5.6-luna-pro |
 
 from pathlib import Path
@@ -507,6 +510,32 @@ def main() -> None:
     ):
         raise AssertionError("HTML and SVG documents must stream through mapped WebView2 navigation")
 
+    load_document_start = native_viewer.find("    void LoadDocument()")
+    load_document_end = native_viewer.find("\n    void UpdateZoomDisplay", load_document_start)
+    if load_document_start < 0 or load_document_end < 0:
+        raise AssertionError("LoadDocument was not found")
+    load_document = native_viewer[load_document_start:load_document_end]
+    pdf_branch_start = load_document.find('if (extension == L".pdf")')
+    pdf_branch_end = load_document.find('if (extension == L".html"', pdf_branch_start)
+    if pdf_branch_start < 0 or pdf_branch_end < 0:
+        raise AssertionError("the direct PDF navigation branch was not found")
+    pdf_branch = load_document[pdf_branch_start:pdf_branch_end]
+    if (
+        "PathToFileUri(parameters_->filePath)" not in pdf_branch
+        or "webView_->Navigate(fileUri.c_str())" not in pdf_branch
+        or "ShowError(parameters_->openFailed, hr)" not in pdf_branch
+        or pdf_branch_start > load_document.find("std::wstring uri = MapLocalDocument();")
+    ):
+        raise AssertionError("local PDFs must use file-URL navigation with the immediate HRESULT checked")
+    if (
+        r'constexpr wchar_t kExtendedUncPrefix[] = L"\\\\?\\UNC\\";' not in native_viewer
+        or "uriPath.erase(0, 4);" not in native_viewer
+        or "kUrlCreateFromPathMaxPathLength" not in native_viewer
+        or "EncodeFileUriPathSegments(uriPath, 3)" not in native_viewer
+        or "EncodeFileUriPathSegments(uriPath, serverEnd + 1)" not in native_viewer
+    ):
+        raise AssertionError("file-URL conversion must handle extended and over-limit drive/UNC paths")
+
     if (
         '".cmd"' not in textviewer_source
         or '".config"' not in textviewer_source
@@ -615,10 +644,13 @@ def main() -> None:
     if (
         "const DWORD extendedStyle = WS_EX_APPWINDOW |" not in native_viewer
         or "CreateWindowExW(extendedStyle, className" not in native_viewer
-        or "IsWindow(parameters_->owner) ? parameters_->owner : nullptr" not in native_viewer
+        or "nullptr, nullptr, parameters_->module, this" not in native_viewer
+        or "GWLP_HWNDPARENT" in native_viewer
+        or "void RestoreOwnerActivation()" not in native_viewer
+        or "RestoreOwnerActivation();" not in native_viewer
     ):
         raise AssertionError(
-            "shared viewer windows must keep their owner and opt into independent taskbar buttons"
+            "shared viewer windows must stay switchable, restore host activation on close, and keep their taskbar buttons"
         )
 
     # Edit menu, print, go to line, DevTools policy.
@@ -656,6 +688,21 @@ def main() -> None:
     esc_block = flattened[flattened.index("virtualKey == VK_ESCAPE"):flattened.index("virtualKey == VK_F5")]
     if "PrismText" not in esc_block:
         raise AssertionError("the host Esc accelerator must not close a Prism viewer while a find/go-to bar is open")
+    find_message_start = native_viewer.index("void HandleFindMessage(")
+    find_message_end = native_viewer.index('if (action == L"remember")', find_message_start)
+    find_message = native_viewer[find_message_start:find_message_end]
+    if not (
+        find_message.index('payload == L"open"')
+        < find_message.index('payload == L"close"')
+        < find_message.index('FindJsonString(payload, L"action", action)')
+    ):
+        raise AssertionError("raw Find open/close messages must update the host state before JSON parsing")
+    document_escape = esc_block[esc_block.index("// RenderDocument owns Esc"):]
+    if not (
+        document_escape.index("self->findBarOpen_")
+        < document_escape.index("PostMessageW(viewerWindow, WM_CLOSE, 0, 0)")
+    ):
+        raise AssertionError("an open document Find bar must consume Escape before the viewer-close fallback")
     reset_block = virtual_viewer[virtual_viewer.index("documentEpoch += 1;"):virtual_viewer.index("clearFindHighlight();")]
     for token in ("selectAllActive = false;", "hideGotoBar();", "gotoTotal = 1;"):
         if token not in reset_block:

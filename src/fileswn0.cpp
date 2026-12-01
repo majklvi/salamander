@@ -1,7 +1,13 @@
 ﻿// SPDX-FileCopyrightText: 2023 Open Salamander Authors
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
+// | 2026-11-27 | Reuse archive probing from default ZIP open. | Let Enter and double-click continue to shell only when a silent ZIP probe finds no panel archive handler. | https://github.com/KRtkovo-eu-AI/salamander/issues/873 | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-08 | Carry manual protected ZIP refresh into archive navigation. | Keep the existing refresh rollback behavior. | | GPT-6.1 Sol (Codex) |
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-11-15 | Explain protected archive refresh intent. | Keep interactive reads tied to explicit user refresh. | #731 | GPT-6 |
+// | 2026-11-11 | Route Escape through the explicit Branch Stop action. | Preserve first-scan results while keeping Quick Search priority. | #731 | GPT-6.1 Terra |
+// | 2026-11-11 | Carry the disk directory size marker across refresh. | Restrict private row metadata to disk listings. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Retain the partial size marker on a refresh. | Preserve a visibly partial directory total. | #731 | GPT-6.1 Sol |
 // | 2026-11-12 | Preserve the panel frame while refreshing a directory listing. | Prevent activation refresh from briefly painting its temporary empty listing. | | openai/gpt-6-luna-pro |
 // | 2026-11-05 | Survive faulty shell extension SEH in panel menu messages. | New submenu and ContextMenu HandleMenuMsg must not terminate Salamander. | https://github.com/KRtkovo-eu-AI/salamander/issues/773 | Composer |
 // CommentsTranslationProject: TRANSLATED
@@ -200,19 +206,19 @@ void CFilesWindow::CtrlPageDnOrEnter(WPARAM key)
     }
 }
 
-void CFilesWindow::TryEnterFileAsArchive(int index)
+BOOL CFilesWindow::TryEnterFileAsArchive(int index, BOOL silentProbe)
 {
     CALL_STACK_MESSAGE2("CFilesWindow::TryEnterFileAsArchive(%d)", index);
     if (!Is(ptDisk) || index < Dirs->Count || index >= Files->Count + Dirs->Count)
-        return;
+        return FALSE;
 
     CFileData* file = &Files->At(index - Dirs->Count);
     const BOOL branch = IsBranchView();
     if (branch && GetBranchViewFileByCacheKey(GetItemCacheKeyPtr(*file)) != file)
-        return;
+        return TRUE;
     const std::wstring source = GetItemFullPathW(*file);
     if (source.empty())
-        return;
+        return TRUE;
     const std::string sourcePath = SalWideToMultiBytePath(source.c_str(), CP_UTF8);
     const std::string savedPath(GetPath());
     const std::wstring savedPathW(GetPathW());
@@ -231,19 +237,20 @@ void CFilesWindow::TryEnterFileAsArchive(int index)
     {
         RefreshDirectory();
         EndStopRefresh();
-        return;
+        return TRUE;
     }
     if (!stillCurrent())
     {
         EndStopRefresh();
-        return;
+        return TRUE;
     }
     if (sourcePath.size() >= SAL_MAX_PATH)
     {
-        SalMessageBox(HWindow, LoadStr(IDS_TOOLONGNAME), LoadStr(IDS_ERRORCHANGINGDIR),
-                      MB_OK | MB_ICONEXCLAMATION);
+        if (!silentProbe)
+            SalMessageBox(HWindow, LoadStr(IDS_TOOLONGNAME), LoadStr(IDS_ERRORCHANGINGDIR),
+                          MB_OK | MB_ICONEXCLAMATION);
         EndStopRefresh();
-        return;
+        return !silentProbe;
     }
 
     const char* fullName = sourcePath.c_str();
@@ -252,14 +259,15 @@ void CFilesWindow::TryEnterFileAsArchive(int index)
     if (!stillCurrent())
     {
         EndStopRefresh();
-        return;
+        return TRUE;
     }
     if (plugin == NULL)
     {
-        SalMessageBox(HWindow, LoadStr(IDS_FILEISNOTARCHIVE), LoadStr(IDS_ERRORCHANGINGDIR),
-                      MB_OK | MB_ICONEXCLAMATION);
+        if (!silentProbe)
+            SalMessageBox(HWindow, LoadStr(IDS_FILEISNOTARCHIVE), LoadStr(IDS_ERRORCHANGINGDIR),
+                          MB_OK | MB_ICONEXCLAMATION);
         EndStopRefresh();
-        return;
+        return !silentProbe;
     }
 
     BOOL noChange = TRUE;
@@ -269,6 +277,7 @@ void CFilesWindow::TryEnterFileAsArchive(int index)
         TopIndexMem.Clear();
     UpdateWindow(HWindow);
     EndStopRefresh();
+    return TRUE;
 }
 
 void CFilesWindow::CtrlPageUpOrBackspace()
@@ -1501,7 +1510,7 @@ BOOL CFilesWindow::OnSysKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT
 
     if (wParam == VK_ESCAPE && IsBranchViewScanning() && !QuickSearchMode)
     {
-        CancelBranchViewScan();
+        StopBranchViewScan();
         SkipCharacter = TRUE;
         return TRUE;
     }
@@ -2448,7 +2457,8 @@ BOOL CFilesWindow::ShouldShowWaitCursorForRefresh()
            !GetPluginFS()->IsServiceSupported(FS_SERVICE_NO_REFRESH_WAIT_CURSOR);
 }
 
-void CFilesWindow::RefreshDirectory(BOOL probablyUselessRefresh, BOOL forceReloadThumbnails, BOOL isInactiveRefresh)
+void CFilesWindow::RefreshDirectory(BOOL probablyUselessRefresh, BOOL forceReloadThumbnails, BOOL isInactiveRefresh,
+                                    bool explicitProtectedZip)
 {
     CALL_STACK_MESSAGE1("CFilesWindow::RefreshDirectory()");
     if (IsBranchView() && !BranchView->Applying)
@@ -2791,8 +2801,9 @@ void CFilesWindow::RefreshDirectory(BOOL probablyUselessRefresh, BOOL forceReloa
 
     case ptZIPArchive:
     {
+        // Forward explicit refresh intent so protected ZIP reads can reuse their session.
         result = ChangePathToArchive(GetZIPArchive(), GetZIPPath(), -1, NULL, TRUE, &noChange,
-                                     FALSE, NULL, TRUE);
+                                     FALSE, NULL, TRUE, FALSE, FALSE, NULL, explicitProtectedZip);
 
         // path valid + no change, we perform common-refresh because of Ctrl+H (requires read-dir)
         if (result && noChange)
@@ -3015,7 +3026,9 @@ void CFilesWindow::RefreshDirectory(BOOL probablyUselessRefresh, BOOL forceReloa
         for (; j < oldDirs->Count; j++) // first directories
         {
             CFileData* oldData = &oldDirs->At(j);
-            if (focusFirstNewItem || oldData->Selected || oldData->SizeValid || oldData->CutToClip ||
+            const bool partial = oldPanelType == ptDisk && Is(ptDisk) &&
+                                 oldData->PluginData == DiskDirectoryPartialSizeMarker;
+            if (focusFirstNewItem || oldData->Selected || oldData->SizeValid || partial || oldData->CutToClip ||
                 oldData->IconOverlayIndex != ICONOVERLAYINDEX_NOTUSED)
             {
                 while (i < Dirs->Count)
@@ -3061,7 +3074,9 @@ void CFilesWindow::RefreshDirectory(BOOL probablyUselessRefresh, BOOL forceReloa
                                 if (oldData->Selected)
                                     SetSel(TRUE, newData);
                                 newData->SizeValid = oldData->SizeValid;
-                                if (newData->SizeValid)
+                                if (partial)
+                                    newData->PluginData = DiskDirectoryPartialSizeMarker;
+                                if (newData->SizeValid || partial)
                                     newData->Size = oldData->Size;
                                 newData->CutToClip = oldData->CutToClip;
                                 newData->IconOverlayIndex = oldData->IconOverlayIndex;
