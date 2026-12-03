@@ -2,6 +2,16 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-03 | Offer file-system actions on empty panel space. | A right-click past the rows had no menu, so Open KillerScan was unreachable. | | Grok 4.7 |
+// | 2026-12-03 | Accept delete and disk import when a manifest asks for them. | Windows Fonts can install a dropped font and uninstall with its own Yes/No dialog. | | Grok 4.7 |
+// | 2026-12-03 | Update listed file-system rows in place. | A refresh replaces changed rows and adds or removes only the difference. | | Grok 4.7 |
+// | 2026-12-03 | Publish file-system rows while the listing handler is still running. | A large folder stayed blank until the worker returned every item at once. | | Grok 4.7 |
+// | 2026-12-02 | Convert path lists inside the package manager. | The wide conversion helper is private, so the host dispatch calls it directly. | https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+// | 2026-12-02 | Dispatch explicit path operations and native icon lookup. | Extensions can copy, move, delete, rename, create directories, and request PNG icons by path. | https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+// | 2026-11-27 | Preserve extension dropdowns in Change Drive. | Keep package commands grouped like Extension Bar while retaining every unique action. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Add a real icon-bearing Change Drive submenu. | The existing context menu is separate; the cascade must union plugin-menu and Extension Bar actions. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Use supported flags when tracking extension menus. | Salamander's popup defaults are already left/top aligned; the old no-op constants are not defined by the GUI API. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-26 | Salamatrix Change Drive item offers all extension commands. | Right-clicking the Salamatrix Framework drive shows a submenu with the union of its pluginbar button items and the extension bar items, deduplicated by command id. |  | nvidia/nemotron-3.5-super-vl:free |
 // | 2026-11-07 | Forward Find phrase and flags through Salamatrix viewer invocations. | Webview viewers must prefill Find when opened from the Find window. | https://github.com/KRtkovo-eu-AI/salamander/issues/758 | openai/gpt-5.6-luna-pro |
 // | 2026-11-07 | Use the active Salamatrix window as the owner for host UI. | Extension confirmation dialogs must stay in front of the extension window instead of activating the main window. | https://github.com/KRtkovo-eu-AI/salamander/issues/757 | OpenAI GPT-5.6 Luna Pro |
 // | 2026-11-05 | Rasterize Salamatrix FS SVG icons at 16/32/48. | Thumbnail/Tiles views requested SALICONSIZE_48 but icons were forced to 16px. | | Composer |
@@ -21,6 +31,11 @@
 #include <algorithm>
 #include <memory>
 #include <sstream>
+
+#ifndef DROPEFFECT_COPY
+#define DROPEFFECT_COPY 1
+#define DROPEFFECT_MOVE 2
+#endif
 
 namespace Salamatrix
 {
@@ -231,6 +246,8 @@ static const char* RuntimeCapabilityForMethod(const std::string& method)
         return "ai";
     if (StartsWith(method, "salamander.commands."))
         return "commands";
+    if (StartsWith(method, "salamander.icons."))
+        return "icons";
     if (StartsWith(method, "salamander.fileOperations."))
         return "file-operations";
     if (StartsWith(method, "salamander.storage."))
@@ -789,6 +806,8 @@ struct PackageManager::Package
     BOOL FileSystemListing;
     const CExtensionManifestFileSystem* ListingFileSystem;
     std::vector<PackageManager::FileSystemItem> PendingFileSystemItems;
+    void (*PublishPartialFileSystemItems)(void*);
+    void* PartialListingView;
 
     Package(PackageManager* owner)
         : Owner(owner),
@@ -805,7 +824,9 @@ struct PackageManager::Package
           FileSystemActionGeneration(0),
           FileSystemActionPending(FALSE),
           FileSystemListing(FALSE),
-          ListingFileSystem(NULL)
+          ListingFileSystem(NULL),
+          PublishPartialFileSystemItems(NULL),
+          PartialListingView(NULL)
     {
         InitializeSRWLock(&FileSystemExecutionLock);
         InitializeSRWLock(&FileSystemActionExecutionLock);
@@ -1702,6 +1723,10 @@ private:
     std::string RefreshFileSystemId;
     std::string RefreshPath;
     LONG RefreshGeneration;
+    DWORD LastPartialPublishTick;
+    size_t LastPartialPublishCount;
+    BOOL ListingSnapshotComplete;
+    BOOL LastListedSnapshotComplete;
 
     BOOL ShouldRefreshPeriodically()
     {
@@ -1730,10 +1755,72 @@ private:
         return FALSE;
     }
 
-    void PostPanelRefresh()
+    void PostPanelRefresh(BOOL force = FALSE)
     {
+        if (force)
+            InterlockedExchange(&RefreshPosted, 0);
         if (InterlockedCompareExchange(&RefreshPosted, 1, 0) == 0)
             SalamanderGeneral->PostRefreshPanelFS(this);
+    }
+
+    static void PublishPartialThunk(void* packagePointer)
+    {
+        Package* package = static_cast<Package*>(packagePointer);
+        if (package == NULL || package->PartialListingView == NULL)
+            return;
+        static_cast<OpenFileSystem*>(package->PartialListingView)->
+            PublishPartialListing(package);
+    }
+
+    void PublishPartialListing(Package* package)
+    {
+        if (package == NULL ||
+            RefreshGeneration != InterlockedCompareExchange(&PathGeneration, 0, 0) ||
+            InterlockedCompareExchange(&ShuttingDown, 0, 0) != 0)
+            return;
+        const size_t count = package->PendingFileSystemItems.size();
+        if (count == 0 || count < LastPartialPublishCount)
+            return;
+        std::vector<FileSystemItem> published;
+        published.reserve(count);
+        for (size_t index = 0; index < count; ++index)
+        {
+            FileSystemItem item = package->PendingFileSystemItems[index];
+            std::wstring relative;
+            if (!item.Icon.empty() && PackageManager::ToWide(item.Icon, &relative))
+                PackageManager::ToUtf8(package->Directory + L"\\" + relative, &item.Icon);
+            if (!item.IconDark.empty() && PackageManager::ToWide(item.IconDark, &relative))
+                PackageManager::ToUtf8(package->Directory + L"\\" + relative, &item.IconDark);
+            published.push_back(item);
+        }
+        const DWORD now = GetTickCount();
+        const DWORD elapsed = now - LastPartialPublishTick;
+        const BOOL refreshWaiting =
+            InterlockedCompareExchange(&RefreshPosted, 0, 0) != 0;
+        const BOOL forceFollowUp = refreshWaiting &&
+            LastPartialPublishCount != 0 &&
+            (elapsed >= 400 || count >= LastPartialPublishCount + 128);
+        const BOOL due = LastPartialPublishCount == 0 ||
+            forceFollowUp || !refreshWaiting;
+        BOOL shouldPost = FALSE;
+        EnterCriticalSection(&CacheLock);
+        if (RefreshGeneration == InterlockedCompareExchange(&PathGeneration, 0, 0) &&
+            InterlockedCompareExchange(&ShuttingDown, 0, 0) == 0)
+        {
+            CachedItems.swap(published);
+            ListingSnapshotComplete = FALSE;
+            // publishes each accepted batch
+            CacheReady = TRUE;
+            if (due)
+            {
+                LastPartialPublishTick = now;
+                LastPartialPublishCount = count;
+                shouldPost = TRUE;
+            }
+        }
+        LeaveCriticalSection(&CacheLock);
+        if (shouldPost)
+            PostPanelRefresh(forceFollowUp);
     }
 
     void ClearCacheForPathChange()
@@ -1741,6 +1828,7 @@ private:
         EnterCriticalSection(&CacheLock);
         CachedItems.clear();
         CacheReady = FALSE;
+        ListingSnapshotComplete = FALSE;
         LeaveCriticalSection(&CacheLock);
         InterlockedIncrement(&PathGeneration);
         InterlockedExchange(&RefreshRequested, 1);
@@ -1756,6 +1844,11 @@ private:
 
     void RefreshInBackground()
     {
+        BOOL previousComplete = TRUE;
+        EnterCriticalSection(&CacheLock);
+        previousComplete = ListingSnapshotComplete;
+        ListingSnapshotComplete = FALSE;
+        LeaveCriticalSection(&CacheLock);
         std::vector<FileSystemItem> items;
         unsigned int interval = static_cast<unsigned int>(
             InterlockedCompareExchange(&RefreshIntervalMs, 0, 0));
@@ -1763,17 +1856,25 @@ private:
             RefreshPackageId, RefreshFileSystemId,
             Invocation("list", RefreshPackageId, RefreshFileSystemId, NULL,
                        NULL, RefreshPath.c_str()).c_str(),
-            &items, &interval);
+            &items, &interval, &OpenFileSystem::PublishPartialThunk, this);
         const BOOL currentPath =
             RefreshGeneration == InterlockedCompareExchange(&PathGeneration, 0, 0);
         EnterCriticalSection(&CacheLock);
         if (currentPath &&
             InterlockedCompareExchange(&ShuttingDown, 0, 0) == 0)
         {
-            CachedItems.clear();
+            // A failed handler must still mark the cache ready, or the panel
+            // asks for the same listing again. Rows already published stay.
+            if (succeeded || !CacheReady)
+                CachedItems.clear();
             if (succeeded)
                 CachedItems.swap(items);
-            CacheReady = TRUE;
+            if (succeeded || !CacheReady)
+                CacheReady = TRUE;
+            if (succeeded)
+                ListingSnapshotComplete = TRUE;
+            else if (LastPartialPublishCount == 0)
+                ListingSnapshotComplete = previousComplete;
             if (succeeded)
                 InterlockedExchange(&RefreshIntervalMs, static_cast<LONG>(interval));
         }
@@ -1781,7 +1882,7 @@ private:
         // Keep the activity state running through the final object access.
         // RefreshThread itself remains the authoritative lifetime handle.
         if (InterlockedCompareExchange(&ShuttingDown, 0, 0) == 0)
-            PostPanelRefresh();
+            PostPanelRefresh(TRUE);
         InterlockedCompareExchange(
             &RefreshThreadRunning,
             RefreshThreadIdle, RefreshThreadRunningState);
@@ -1815,6 +1916,8 @@ private:
         RefreshFileSystemId = fileSystemId;
         RefreshPath = Path;
         RefreshGeneration = InterlockedCompareExchange(&PathGeneration, 0, 0);
+        LastPartialPublishTick = 0;
+        LastPartialPublishCount = 0;
         RefreshThread = CreateThread(
             NULL, 0, RefreshThreadProc, this, CREATE_SUSPENDED, NULL);
         if (RefreshThread == NULL)
@@ -2022,7 +2125,9 @@ public:
           RefreshThreadRunning(0), ShuttingDown(0), CloseState(0),
           CloseCompleteEvent(CreateEvent(NULL, TRUE, FALSE, NULL)),
           PathGeneration(0), RefreshIntervalMs(3000), RefreshDepth(0),
-          RefreshThread(NULL), CacheReady(FALSE), RefreshGeneration(0)
+          RefreshThread(NULL), CacheReady(FALSE), RefreshGeneration(0),
+          LastPartialPublishTick(0), LastPartialPublishCount(0),
+          ListingSnapshotComplete(TRUE), LastListedSnapshotComplete(TRUE)
     {
         InitializeCriticalSection(&RefreshThreadLock);
         InitializeCriticalSection(&CacheLock);
@@ -2280,6 +2385,7 @@ public:
                     if (!AddItem(dir, pluginData, item, package->Id, fs.Id)) return FALSE;
                 }
             }
+            LastListedSnapshotComplete = TRUE;
             return TRUE;
         }
         const std::string provider = packageId + "!" + fileSystemId;
@@ -2301,12 +2407,14 @@ public:
                 if (!AddItem(dir, pluginData, item, packageId, fileSystemId))
                     return FALSE;
             }
+            LastListedSnapshotComplete = TRUE;
             return TRUE;
         }
         std::vector<FileSystemItem> items;
         BOOL cacheReady = FALSE;
         EnterCriticalSection(&CacheLock);
         cacheReady = CacheReady;
+        LastListedSnapshotComplete = cacheReady && ListingSnapshotComplete;
         if (cacheReady)
             items = CachedItems;
         LeaveCriticalSection(&CacheLock);
@@ -2343,13 +2451,282 @@ public:
                 static_cast<DWORD>(refreshInterval), this, 1);
     }
     virtual void WINAPI ReleaseObject(HWND parent) { UNREFERENCED_PARAMETER(parent); }
+    const CExtensionManifestFileSystem* FindFileSystem(
+        const std::string& userPath, std::string* packageId,
+        std::string* fileSystemId) const
+    {
+        if (packageId != NULL)
+            packageId->clear();
+        if (fileSystemId != NULL)
+            fileSystemId->clear();
+        std::string text = userPath;
+        const size_t colon = text.find(':');
+        if (colon != std::string::npos)
+            text.erase(0, colon + 1);
+        while (!text.empty() && (text[0] == '\\' || text[0] == '/'))
+            text.erase(text.begin());
+        if (Owner == NULL)
+            return NULL;
+        for (size_t packageIndex = 0; packageIndex < Owner->Packages.size(); ++packageIndex)
+        {
+            Package* package = Owner->Packages[packageIndex];
+            if (package == NULL)
+                continue;
+            for (size_t fileSystemIndex = 0;
+                 fileSystemIndex < package->Manifest.FileSystems.size(); ++fileSystemIndex)
+            {
+                const CExtensionManifestFileSystem& fileSystem =
+                    package->Manifest.FileSystems[fileSystemIndex];
+                const std::string provider = package->Id + "!" + fileSystem.Id;
+                const BOOL matches = _stricmp(text.c_str(), provider.c_str()) == 0 ||
+                    (text.size() > provider.size() &&
+                     (text[provider.size()] == '\\' || text[provider.size()] == '/') &&
+                     _strnicmp(text.c_str(), provider.c_str(), provider.size()) == 0);
+                if (!matches)
+                    continue;
+                if (packageId != NULL)
+                    *packageId = package->Id;
+                if (fileSystemId != NULL)
+                    *fileSystemId = fileSystem.Id;
+                return &package->Manifest.FileSystems[fileSystemIndex];
+            }
+        }
+        return NULL;
+    }
+
+    const CExtensionManifestFileSystem::Action* FindHandlerAction(
+        const CExtensionManifestFileSystem* fileSystem, const std::string& handler) const
+    {
+        if (fileSystem == NULL || handler.empty())
+            return NULL;
+        for (size_t index = 0; index < fileSystem->Actions.size(); ++index)
+        {
+            const CExtensionManifestFileSystem::Action& action = fileSystem->Actions[index];
+            if (!action.Separator &&
+                _stricmp(action.Handler.c_str(), handler.c_str()) == 0)
+                return &fileSystem->Actions[index];
+        }
+        return NULL;
+    }
+
+    void AppendJsonBool(std::string* invocation, const char* name, bool value) const
+    {
+        if (invocation == NULL || invocation->empty() || invocation->back() != '}' || name == NULL)
+            return;
+        invocation->pop_back();
+        *invocation += ",\"";
+        *invocation += name;
+        *invocation += "\":";
+        *invocation += value ? "true}" : "false}";
+    }
+
+    void AppendJsonStringList(
+        std::string* invocation, const char* name,
+        const std::vector<std::string>& values, std::wstring* listFile) const
+    {
+        if (invocation == NULL || invocation->empty() || invocation->back() != '}' || name == NULL)
+            return;
+        invocation->pop_back();
+        std::string encoded;
+        for (size_t index = 0; index < values.size(); ++index)
+        {
+            if (index != 0)
+                encoded += ",";
+            encoded += "\"";
+            encoded += JsonEscape(values[index].c_str());
+            encoded += "\"";
+        }
+        if (encoded.size() <= 12000)
+        {
+            *invocation += ",\"";
+            *invocation += name;
+            *invocation += "\":[";
+            *invocation += encoded;
+            *invocation += "]}";
+            return;
+        }
+        wchar_t directory[MAX_PATH];
+        wchar_t fileName[MAX_PATH];
+        std::string utf8Path;
+        if (GetTempPathW(MAX_PATH, directory) == 0 ||
+            GetTempFileNameW(directory, L"smf", 0, fileName) == 0 ||
+            !PackageManager::ToUtf8(fileName, &utf8Path))
+        {
+            *invocation += "}";
+            return;
+        }
+        std::string body;
+        for (size_t index = 0; index < values.size(); ++index)
+        {
+            body += values[index];
+            body += "\n";
+        }
+        HANDLE file = CreateFileW(
+            fileName, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            *invocation += "}";
+            return;
+        }
+        DWORD written = 0;
+        const BOOL stored = body.empty() || WriteFile(
+            file, body.data(), static_cast<DWORD>(body.size()), &written, NULL);
+        CloseHandle(file);
+        if (!stored)
+        {
+            DeleteFileW(fileName);
+            *invocation += "}";
+            return;
+        }
+        if (listFile != NULL)
+            *listFile = fileName;
+        *invocation += ",\"";
+        *invocation += name;
+        *invocation += "List\":\"";
+        *invocation += JsonEscape(utf8Path.c_str());
+        *invocation += "\"}";
+    }
+
+    void CollectSelectedItemIds(int panel, std::vector<std::string>* ids) const
+    {
+        if (ids == NULL)
+            return;
+        ids->clear();
+        if (SalamanderGeneral == NULL)
+            return;
+        int isDir = 0;
+        int index = 0;
+        const CFileData* file = NULL;
+        while ((file = SalamanderGeneral->GetPanelSelectedItem(panel, &index, &isDir)) != NULL)
+        {
+            if (file->PluginData == 0 || file->PluginData == static_cast<DWORD_PTR>(-1))
+                continue;
+            const SalamatrixFileSystemItemData* data =
+                reinterpret_cast<const SalamatrixFileSystemItemData*>(file->PluginData);
+            if (data != NULL && !data->Item.Id.empty())
+                ids->push_back(data->Item.Id);
+            if (ids->size() >= 256)
+                break;
+        }
+        if (!ids->empty())
+            return;
+        file = SalamanderGeneral->GetPanelFocusedItem(panel, &isDir);
+        if (file == NULL || file->PluginData == 0 ||
+            file->PluginData == static_cast<DWORD_PTR>(-1))
+            return;
+        const SalamatrixFileSystemItemData* data =
+            reinterpret_cast<const SalamatrixFileSystemItemData*>(file->PluginData);
+        if (data != NULL && !data->Item.Id.empty())
+            ids->push_back(data->Item.Id);
+    }
+
+    void CollectDiskSources(
+        HWND parent, const char* sourcePath, SalEnumSelection2 next, void* nextParam,
+        std::vector<std::string>* sources) const
+    {
+        if (sources == NULL || next == NULL)
+            return;
+        sources->clear();
+        next(parent, -1, NULL, NULL, NULL, NULL, NULL, nextParam, NULL);
+        int error = SALENUM_SUCCESS;
+        for (;;)
+        {
+            BOOL isDir = FALSE;
+            const char* name = next(
+                parent, 1, NULL, &isDir, NULL, NULL, NULL, nextParam, &error);
+            if (name == NULL || error == SALENUM_CANCEL)
+                break;
+            if (isDir || name[0] == '\0')
+                continue;
+            const BOOL absolute =
+                name[0] == '\\' || name[0] == '/' ||
+                (((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) &&
+                 name[1] == ':');
+            std::string full;
+            if (!absolute && sourcePath != NULL)
+            {
+                full = sourcePath;
+                if (!full.empty() && full.back() != '\\' && full.back() != '/')
+                    full += "\\";
+            }
+            full += name;
+            sources->push_back(full);
+            if (sources->size() >= 256)
+                break;
+        }
+    }
+
     virtual DWORD WINAPI GetSupportedServices()
     {
-        return FS_SERVICE_CONTEXTMENU | FS_SERVICE_GETFSICON |
-               FS_SERVICE_VIEWFILE |
-               FS_SERVICE_GETNEXTDIRLINEHOTPATH |
-               FS_SERVICE_GETPATHFORMAINWNDTITLE |
-               FS_SERVICE_NO_REFRESH_WAIT_CURSOR;
+        DWORD services = FS_SERVICE_CONTEXTMENU | FS_SERVICE_GETFSICON |
+                         FS_SERVICE_VIEWFILE |
+                         FS_SERVICE_GETNEXTDIRLINEHOTPATH |
+                         FS_SERVICE_GETPATHFORMAINWNDTITLE |
+                         FS_SERVICE_NO_REFRESH_WAIT_CURSOR |
+                         FS_SERVICE_INCREMENTAL_REFRESH;
+        std::string packageId;
+        std::string fileSystemId;
+        const CExtensionManifestFileSystem* fileSystem =
+            FindFileSystem(Path, &packageId, &fileSystemId);
+        if (fileSystem != NULL && !fileSystem->DeleteHandler.empty())
+            services |= FS_SERVICE_DELETE;
+        if (fileSystem != NULL && !fileSystem->ImportHandler.empty())
+            services |= FS_SERVICE_COPYFROMDISKTOFS | FS_SERVICE_MOVEFROMDISKTOFS;
+        return services;
+    }
+    virtual BOOL WINAPI UpdateFileSystemItem(CFileData* target, const CFileData* source,
+                                             BOOL isDir, BOOL* reloadIcon)
+    {
+        UNREFERENCED_PARAMETER(isDir);
+        if (reloadIcon != NULL)
+            *reloadIcon = FALSE;
+        SalamatrixFileSystemItemData* destination =
+            target != NULL ? reinterpret_cast<SalamatrixFileSystemItemData*>(target->PluginData) : NULL;
+        const SalamatrixFileSystemItemData* incoming =
+            source != NULL ? reinterpret_cast<const SalamatrixFileSystemItemData*>(source->PluginData) : NULL;
+        if (destination == NULL || incoming == NULL)
+            return FALSE;
+        const BOOL iconChanged =
+            destination->Item.Icon != incoming->Item.Icon ||
+            destination->Item.IconDark != incoming->Item.IconDark ||
+            destination->Item.FileIcon != incoming->Item.FileIcon;
+        const BOOL changed = iconChanged ||
+                             destination->Item.Id != incoming->Item.Id ||
+                             destination->Item.Name != incoming->Item.Name ||
+                             destination->Item.CompactName != incoming->Item.CompactName ||
+                             destination->Item.ColumnValues != incoming->Item.ColumnValues ||
+                             destination->Item.Directory != incoming->Item.Directory ||
+                             destination->Item.Enabled != incoming->Item.Enabled ||
+                             destination->PackageId != incoming->PackageId ||
+                             destination->FileSystemId != incoming->FileSystemId;
+        destination->Item = incoming->Item;
+        destination->PackageId = incoming->PackageId;
+        destination->FileSystemId = incoming->FileSystemId;
+        if (source != NULL)
+            target->Attr = source->Attr;
+        if (reloadIcon != NULL)
+            *reloadIcon = iconChanged;
+        return changed;
+    }
+    virtual BOOL WINAPI CopyFileSystemItemKey(const CFileData* file, char* key, int keySize)
+    {
+        if (file == NULL || key == NULL || keySize <= 1)
+            return FALSE;
+        const SalamatrixFileSystemItemData* data =
+            reinterpret_cast<const SalamatrixFileSystemItemData*>(file->PluginData);
+        if (data == NULL || data->Item.Id.empty() ||
+            static_cast<int>(data->Item.Id.size()) >= keySize)
+            return FALSE;
+        memcpy(key, data->Item.Id.c_str(), data->Item.Id.size() + 1);
+        return TRUE;
+    }
+    virtual BOOL WINAPI IsIncrementalListingComplete()
+    {
+        return LastListedSnapshotComplete;
+    }
+    virtual void WINAPI ReleaseUninstalledFileSystemPluginData(CPluginDataInterfaceAbstract* pluginData)
+    {
+        delete static_cast<SalamatrixFileSystemPluginData*>(pluginData);
     }
     virtual BOOL WINAPI GetChangeDriveOrDisconnectItem(const char* fsName, char*& title, HICON& icon, BOOL& destroyIcon)
     {
@@ -2432,11 +2809,94 @@ public:
     virtual void WINAPI ViewFile(const char* fsName, HWND parent, CSalamanderForViewFileOnFSAbstract* salamander, CFileData& file)
     { if (IsShuttingDown()) return; UNREFERENCED_PARAMETER(fsName); UNREFERENCED_PARAMETER(parent); UNREFERENCED_PARAMETER(salamander); ExecuteDefault(file, SalamanderGeneral->GetSourcePanel()); }
     virtual BOOL WINAPI Delete(const char* fsName, int mode, HWND parent, int panel, int selectedFiles, int selectedDirs, BOOL& cancelOrError)
-    { UNREFERENCED_PARAMETER(fsName); UNREFERENCED_PARAMETER(mode); UNREFERENCED_PARAMETER(parent); UNREFERENCED_PARAMETER(panel); UNREFERENCED_PARAMETER(selectedFiles); UNREFERENCED_PARAMETER(selectedDirs); cancelOrError = FALSE; return FALSE; }
+    {
+        UNREFERENCED_PARAMETER(fsName);
+        UNREFERENCED_PARAMETER(selectedFiles);
+        UNREFERENCED_PARAMETER(selectedDirs);
+        // The extension shows the Salamatrix Yes/No dialog itself. Returning
+        // here without asking Salamander for its standard confirm avoids a
+        // second prompt. Mode 2 is that standard follow-up and is not used.
+        cancelOrError = TRUE;
+        if (IsShuttingDown() || mode != 1 || Owner == NULL)
+            return TRUE;
+        std::string packageId;
+        std::string fileSystemId;
+        const CExtensionManifestFileSystem* fileSystem =
+            FindFileSystem(Path, &packageId, &fileSystemId);
+        const CExtensionManifestFileSystem::Action* action = fileSystem == NULL
+            ? NULL : FindHandlerAction(fileSystem, fileSystem->DeleteHandler);
+        if (action == NULL)
+            return TRUE;
+        std::vector<std::string> itemIds;
+        CollectSelectedItemIds(panel, &itemIds);
+        if (itemIds.empty())
+            return TRUE;
+        std::string invocation = Invocation(
+            "action", packageId, fileSystemId, NULL, action->Id.c_str(), NULL, parent);
+        std::wstring listFile;
+        AppendJsonStringList(&invocation, "itemIds", itemIds, &listFile);
+        const BOOL deleted = Owner->ExecuteFileSystemActionNow(
+            packageId, fileSystemId, action->Id, invocation.c_str());
+        if (!listFile.empty())
+            DeleteFileW(listFile.c_str());
+        if (!deleted)
+            return TRUE;
+        cancelOrError = FALSE;
+        RequestDataRefresh();
+        return TRUE;
+    }
     virtual BOOL WINAPI CopyOrMoveFromFS(BOOL copy, int mode, const char* fsName, HWND parent, int panel, int selectedFiles, int selectedDirs, char* targetPath, BOOL& operationMask, BOOL& cancelOrHandlePath, HWND dropTarget)
     { UNREFERENCED_PARAMETER(copy); UNREFERENCED_PARAMETER(mode); UNREFERENCED_PARAMETER(fsName); UNREFERENCED_PARAMETER(parent); UNREFERENCED_PARAMETER(panel); UNREFERENCED_PARAMETER(selectedFiles); UNREFERENCED_PARAMETER(selectedDirs); UNREFERENCED_PARAMETER(targetPath); UNREFERENCED_PARAMETER(operationMask); UNREFERENCED_PARAMETER(dropTarget); cancelOrHandlePath = FALSE; return FALSE; }
     virtual BOOL WINAPI CopyOrMoveFromDiskToFS(BOOL copy, int mode, const char* fsName, HWND parent, const char* sourcePath, SalEnumSelection2 next, void* nextParam, int sourceFiles, int sourceDirs, char* targetPath, BOOL* invalidPathOrCancel)
-    { UNREFERENCED_PARAMETER(copy); UNREFERENCED_PARAMETER(mode); UNREFERENCED_PARAMETER(fsName); UNREFERENCED_PARAMETER(parent); UNREFERENCED_PARAMETER(sourcePath); UNREFERENCED_PARAMETER(next); UNREFERENCED_PARAMETER(nextParam); UNREFERENCED_PARAMETER(sourceFiles); UNREFERENCED_PARAMETER(sourceDirs); UNREFERENCED_PARAMETER(targetPath); if (invalidPathOrCancel) *invalidPathOrCancel = FALSE; return FALSE; }
+    {
+        UNREFERENCED_PARAMETER(fsName);
+        UNREFERENCED_PARAMETER(sourceFiles);
+        UNREFERENCED_PARAMETER(sourceDirs);
+        if (invalidPathOrCancel != NULL)
+            *invalidPathOrCancel = FALSE;
+        const char* lookup = targetPath != NULL && targetPath[0] != '\0'
+            ? targetPath : Path.c_str();
+        std::string packageId;
+        std::string fileSystemId;
+        const CExtensionManifestFileSystem* fileSystem =
+            FindFileSystem(lookup != NULL ? lookup : "", &packageId, &fileSystemId);
+        const CExtensionManifestFileSystem::Action* action = fileSystem == NULL
+            ? NULL : FindHandlerAction(fileSystem, fileSystem->ImportHandler);
+        if (IsShuttingDown() || Owner == NULL || action == NULL)
+        {
+            if (invalidPathOrCancel != NULL)
+                *invalidPathOrCancel = TRUE;
+            return FALSE;
+        }
+        // Mode 1 only prepares the target shown by the standard copy dialog.
+        if (mode == 1)
+            return TRUE;
+        if (mode != 2 && mode != 3)
+        {
+            if (invalidPathOrCancel != NULL)
+                *invalidPathOrCancel = TRUE;
+            return FALSE;
+        }
+        std::vector<std::string> sources;
+        CollectDiskSources(parent, sourcePath, next, nextParam, &sources);
+        std::string invocation = Invocation(
+            "action", packageId, fileSystemId, NULL, action->Id.c_str(), NULL, parent);
+        std::wstring listFile;
+        AppendJsonStringList(&invocation, "sourcePaths", sources, &listFile);
+        AppendJsonBool(&invocation, "move", !copy);
+        const BOOL imported = Owner->ExecuteFileSystemActionNow(
+            packageId, fileSystemId, action->Id, invocation.c_str());
+        if (!listFile.empty())
+            DeleteFileW(listFile.c_str());
+        if (!imported)
+        {
+            if (invalidPathOrCancel != NULL)
+                *invalidPathOrCancel = TRUE;
+            return TRUE;
+        }
+        RequestDataRefresh();
+        return TRUE;
+    }
     virtual BOOL WINAPI ChangeAttributes(const char* fsName, HWND parent, int panel, int selectedFiles, int selectedDirs)
     { UNREFERENCED_PARAMETER(fsName); UNREFERENCED_PARAMETER(parent); UNREFERENCED_PARAMETER(panel); UNREFERENCED_PARAMETER(selectedFiles); UNREFERENCED_PARAMETER(selectedDirs); return FALSE; }
     virtual void WINAPI ShowProperties(const char* fsName, HWND parent, int panel, int selectedFiles, int selectedDirs)
@@ -2445,43 +2905,84 @@ public:
     {
         if (IsShuttingDown()) return;
         UNREFERENCED_PARAMETER(fsName);
-        if (type != fscmItemsInPanel || Path.empty()) return;
-        int isDir = 0; const CFileData* file = NULL;
-        if (selectedFiles == 0 && selectedDirs == 0)
-            file = SalamanderGeneral->GetPanelFocusedItem(panel, &isDir);
-        else { int index = 0; file = SalamanderGeneral->GetPanelSelectedItem(panel, &index, &isDir); }
-        if (file == NULL || file->PluginData == 0 ||
-            file->PluginData == static_cast<DWORD_PTR>(-1))
-            return;
-        SalamatrixFileSystemItemData* data =
-            reinterpret_cast<SalamatrixFileSystemItemData*>(file->PluginData);
-        if (!data->Item.Enabled) return;
-        HMENU menu = CreatePopupMenu(); if (menu == NULL) return;
+        // fscmPanel is the click past the rows. fscmPathInPanel is the current path.
+        // Both offer the actions marked panelMenu, which do not need a selected row.
+        const BOOL panelSurface = type == fscmPanel || type == fscmPathInPanel;
+        if (type != fscmItemsInPanel && !panelSurface) return;
+        if (Path.empty()) return;
+        SalamatrixFileSystemItemData* data = NULL;
+        if (type == fscmItemsInPanel)
+        {
+            int isDir = 0; const CFileData* file = NULL;
+            if (selectedFiles == 0 && selectedDirs == 0)
+                file = SalamanderGeneral->GetPanelFocusedItem(panel, &isDir);
+            else { int index = 0; file = SalamanderGeneral->GetPanelSelectedItem(panel, &index, &isDir); }
+            if (file == NULL || file->PluginData == 0 ||
+                file->PluginData == static_cast<DWORD_PTR>(-1))
+                return;
+            data = reinterpret_cast<SalamatrixFileSystemItemData*>(file->PluginData);
+            if (!data->Item.Enabled) return;
+        }
+        std::string packageId;
+        std::string fileSystemId;
         const CExtensionManifestFileSystem* manifestFs = NULL;
-        for (size_t p = 0; p < Owner->Packages.size() && manifestFs == NULL; ++p)
-            if (_stricmp(Owner->Packages[p]->Id.c_str(), data->PackageId.c_str()) == 0)
-                for (size_t f = 0; f < Owner->Packages[p]->Manifest.FileSystems.size(); ++f)
-                    if (_stricmp(Owner->Packages[p]->Manifest.FileSystems[f].Id.c_str(), data->FileSystemId.c_str()) == 0)
-                    { manifestFs = &Owner->Packages[p]->Manifest.FileSystems[f]; break; }
-        if (manifestFs == NULL || manifestFs->Actions.empty()) { DestroyMenu(menu); return; }
+        if (data != NULL)
+        {
+            packageId = data->PackageId;
+            fileSystemId = data->FileSystemId;
+            for (size_t p = 0; p < Owner->Packages.size() && manifestFs == NULL; ++p)
+                if (_stricmp(Owner->Packages[p]->Id.c_str(), data->PackageId.c_str()) == 0)
+                    for (size_t f = 0; f < Owner->Packages[p]->Manifest.FileSystems.size(); ++f)
+                        if (_stricmp(Owner->Packages[p]->Manifest.FileSystems[f].Id.c_str(), data->FileSystemId.c_str()) == 0)
+                        { manifestFs = &Owner->Packages[p]->Manifest.FileSystems[f]; break; }
+        }
+        else
+            manifestFs = FindFileSystem(Path, &packageId, &fileSystemId);
+        if (manifestFs == NULL || manifestFs->Actions.empty() || packageId.empty()) return;
+        // A placeholder row is not a network or a device. Offer the same limited menu.
+        BOOL limited = panelSurface || data == NULL;
+        if (!limited && data->Item.Id.size() >= 5 &&
+            data->Item.Id.compare(0, 5, "note~") == 0)
+            limited = TRUE;
+        HMENU menu = CreatePopupMenu(); if (menu == NULL) return;
+        BOOL pendingSeparator = FALSE;
+        BOOL anyItem = FALSE;
         for (size_t a = 0; a < manifestFs->Actions.size(); ++a)
         {
             const CExtensionManifestFileSystem::Action& action = manifestFs->Actions[a];
-            if (!action.ItemIdPrefix.empty() &&
-                data->Item.Id.compare(0, action.ItemIdPrefix.size(),
-                                      action.ItemIdPrefix) != 0)
-                continue;
             if (action.Separator)
             {
-                AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+                if (limited)
+                {
+                    if (anyItem)
+                        pendingSeparator = TRUE;
+                }
+                else
+                    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
                 continue;
             }
+            if (limited)
+            {
+                if (!action.PanelMenu)
+                    continue;
+                if (pendingSeparator)
+                {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+                    pendingSeparator = FALSE;
+                }
+            }
+            else if (data != NULL && !action.ItemIdPrefix.empty() &&
+                     data->Item.Id.compare(0, action.ItemIdPrefix.size(),
+                                           action.ItemIdPrefix) != 0)
+                continue;
             std::wstring title;
             if (!PackageManager::ToWide(action.Title, &title))
                 continue;
             AppendMenuW(menu, MF_STRING, 4000 + static_cast<UINT>(a), title.c_str());
             if (action.Default) SetMenuDefaultItem(menu, 4000 + static_cast<UINT>(a), FALSE);
+            anyItem = TRUE;
         }
+        if (!anyItem) { DestroyMenu(menu); return; }
         const UINT selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, menuX, menuY, 0, parent, NULL);
         DestroyMenu(menu);
         if (selected >= 4000 && selected < 4000 + manifestFs->Actions.size())
@@ -2490,12 +2991,23 @@ public:
             if (action.Separator)
                 return;
             std::string invocation = Invocation(
-                "action", data->PackageId, data->FileSystemId,
-                data, action.Id.c_str(), NULL,
+                "action", packageId, fileSystemId,
+                data, action.Id.c_str(), data == NULL ? Path.c_str() : NULL,
                 SalamanderGeneral != NULL
                     ? SalamanderGeneral->GetMainWindowHWND() : NULL);
-            AppendPanelNavigation(&invocation, panel, data);
-            Owner->ExecuteFileSystemAction(data->PackageId, data->FileSystemId, action.Id, invocation.c_str());
+            if (data != NULL)
+                AppendPanelNavigation(&invocation, panel, data);
+            std::wstring listFile;
+            if (!manifestFs->DeleteHandler.empty() &&
+                _stricmp(action.Handler.c_str(), manifestFs->DeleteHandler.c_str()) == 0)
+            {
+                std::vector<std::string> itemIds;
+                CollectSelectedItemIds(panel, &itemIds);
+                AppendJsonStringList(&invocation, "itemIds", itemIds, &listFile);
+            }
+            Owner->ExecuteFileSystemAction(packageId, fileSystemId, action.Id, invocation.c_str());
+            if (!listFile.empty())
+                DeleteFileW(listFile.c_str());
             if (action.Refresh)
                 RequestDataRefresh();
         }
@@ -2507,7 +3019,20 @@ public:
     virtual void WINAPI OpenActiveFolder(const char* fsName, HWND parent)
     { UNREFERENCED_PARAMETER(fsName); UNREFERENCED_PARAMETER(parent); }
     virtual void WINAPI GetAllowedDropEffects(int mode, const char* tgtFSPath, DWORD* allowedEffects)
-    { UNREFERENCED_PARAMETER(mode); UNREFERENCED_PARAMETER(tgtFSPath); *allowedEffects = 0; }
+    {
+        UNREFERENCED_PARAMETER(mode);
+        if (allowedEffects == NULL)
+            return;
+        *allowedEffects = 0;
+        const char* lookup = tgtFSPath != NULL && tgtFSPath[0] != '\0'
+            ? tgtFSPath : Path.c_str();
+        std::string packageId;
+        std::string fileSystemId;
+        const CExtensionManifestFileSystem* fileSystem =
+            FindFileSystem(lookup != NULL ? lookup : "", &packageId, &fileSystemId);
+        if (fileSystem != NULL && !fileSystem->ImportHandler.empty())
+            *allowedEffects = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    }
     virtual BOOL WINAPI GetNoItemsInPanelText(char* textBuf, int textBufSize)
     { return SUCCEEDED(StringCchCopyA(textBuf, textBufSize, SalamanderGeneral->LoadStr(DLLInstance, IDS_FS_EMPTY))); }
     virtual void WINAPI ShowSecurityInfo(HWND parent) { UNREFERENCED_PARAMETER(parent); }
@@ -2592,10 +3117,114 @@ public:
     }
     virtual void WINAPI ExecuteChangeDriveMenuItem(int panel)
     { int failReason = 0; SalamanderGeneral->ChangePanelPathToPluginFS(panel, SalamatrixFSName, "", &failReason); }
+    virtual BOOL WINAPI BuildChangeDriveMenu(
+        CGUIMenuPopupAbstract* menu, DWORD eventMask, int iconSize,
+        HIMAGELIST* imageList, HIMAGELIST* hotImageList)
+    {
+        return Owner != NULL && Owner->BuildChangeDriveMenu(
+                                    menu, eventMask, iconSize,
+                                    imageList, hotImageList);
+    }
     virtual BOOL WINAPI ChangeDriveMenuItemContextMenu(HWND parent, int panel, int x, int y, CPluginFSInterfaceAbstract* pluginFS, const char* pluginFSName, int pluginFSNameIndex, BOOL isDetachedFS, BOOL& refreshMenu, BOOL& closeMenu, int& postCmd, void*& postCmdParam)
-    { UNREFERENCED_PARAMETER(parent); UNREFERENCED_PARAMETER(panel); UNREFERENCED_PARAMETER(x); UNREFERENCED_PARAMETER(y); UNREFERENCED_PARAMETER(pluginFS); UNREFERENCED_PARAMETER(pluginFSName); UNREFERENCED_PARAMETER(pluginFSNameIndex); UNREFERENCED_PARAMETER(isDetachedFS); UNREFERENCED_PARAMETER(refreshMenu); UNREFERENCED_PARAMETER(closeMenu); UNREFERENCED_PARAMETER(postCmd); UNREFERENCED_PARAMETER(postCmdParam); return FALSE; }
+    {
+        UNREFERENCED_PARAMETER(panel);
+        UNREFERENCED_PARAMETER(pluginFS);
+        UNREFERENCED_PARAMETER(pluginFSName);
+        UNREFERENCED_PARAMETER(pluginFSNameIndex);
+        UNREFERENCED_PARAMETER(isDetachedFS);
+        refreshMenu = FALSE;
+        closeMenu = FALSE;
+        postCmd = 0;
+        postCmdParam = NULL;
+        if (Owner == NULL || SalamanderGUI == NULL || parent == NULL)
+            return FALSE;
+        // Offer the union of the Salamatrix pluginbar (toolbar) button items and
+        // the extension-bar/menu items, deduplicated by command id so an
+        // extension exposed in both places appears only once.
+        struct Entry
+        {
+            int Id;
+            const char* Title;
+            const char* Handler;
+            BOOL Enabled;
+        };
+        std::vector<Entry> entries;
+        for (size_t p = 0; p < Owner->Packages.size(); ++p)
+        {
+            Package* package = Owner->Packages[p];
+            if (package == NULL || !package->RuntimeUsable)
+                continue;
+            for (size_t c = 0; c < package->Manifest.Commands.size(); ++c)
+            {
+                const CExtensionManifestCommand& command = package->Manifest.Commands[c];
+                if (!command.Visible ||
+                    (!command.Toolbar && command.Menu == "none"))
+                    continue;
+                int id = static_cast<int>(package->CommandIds[c]);
+                bool duplicate = false;
+                for (size_t k = 0; k < entries.size(); ++k)
+                {
+                    if (entries[k].Id == id)
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate || command.Title.empty())
+                    continue;
+                entries.push_back(Entry{id, command.Title.c_str(), command.Handler.c_str(), command.Enabled});
+            }
+        }
+        if (entries.empty())
+            return FALSE;
+        CGUIMenuPopupAbstract* popup = SalamanderGUI->CreateMenuPopup();
+        if (popup == NULL)
+            return FALSE;
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            MENU_ITEM_INFO mii = {};
+            mii.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID;
+            mii.Type = MENU_TYPE_STRING;
+            mii.ID = entries[i].Id;
+            mii.String = const_cast<char*>(entries[i].Title);
+            mii.State = entries[i].Enabled ? 0 : MENU_STATE_GRAYED;
+            mii.SkillLevel = MENU_LEVEL_BEGINNER;
+            popup->InsertItem(static_cast<DWORD>(i), TRUE, &mii);
+        }
+        DWORD selected = popup->Track(MENU_TRACK_RETURNCMD, x, y, parent, NULL);
+        SalamanderGUI->DestroyMenuPopup(popup);
+        if (selected != 0)
+        {
+            closeMenu = TRUE;
+            postCmd = static_cast<int>(selected);
+            return TRUE;
+        }
+        return FALSE;
+    }
     virtual void WINAPI ExecuteChangeDrivePostCommand(int panel, int postCmd, void* postCmdParam)
-    { UNREFERENCED_PARAMETER(panel); UNREFERENCED_PARAMETER(postCmd); UNREFERENCED_PARAMETER(postCmdParam); }
+    {
+        UNREFERENCED_PARAMETER(panel);
+        UNREFERENCED_PARAMETER(postCmdParam);
+        if (Owner == NULL)
+            return;
+        for (size_t p = 0; p < Owner->Packages.size(); ++p)
+        {
+            Package* package = Owner->Packages[p];
+            if (package == NULL || !package->RuntimeUsable)
+                continue;
+            for (size_t c = 0; c < package->CommandIds.size(); ++c)
+            {
+                if (package->CommandIds[c] == postCmd && c < package->Manifest.Commands.size())
+                {
+                    const CExtensionManifestCommand& command = package->Manifest.Commands[c];
+                    if (!command.Enabled)
+                        return;
+                    Owner->ExecuteCommand(package, NULL, command.Id.c_str(), command.Handler.c_str(), NULL);
+                    return;
+                }
+            }
+        }
+    }
     virtual void WINAPI ExecuteOnFS(int panel, CPluginFSInterfaceAbstract* pluginFS, const char* pluginFSName, int pluginFSNameIndex, CFileData& file, int isDir)
     {
         UNREFERENCED_PARAMETER(pluginFSNameIndex);
@@ -4057,7 +4686,9 @@ BOOL PackageManager::ListFileSystem(
     const std::string& fileSystemId,
     const char* invocationJson,
     std::vector<FileSystemItem>* items,
-    unsigned int* refreshIntervalMs)
+    unsigned int* refreshIntervalMs,
+    void (*publishPartial)(void*),
+    void* publishContext)
 {
     if (items == NULL)
         return FALSE;
@@ -4079,6 +4710,8 @@ BOOL PackageManager::ListFileSystem(
             if (_stricmp(fileSystem.Id.c_str(), fileSystemId.c_str()) != 0)
                 continue;
             package->PendingFileSystemItems.clear();
+            package->PublishPartialFileSystemItems = publishPartial;
+            package->PartialListingView = publishContext;
             package->FileSystemListing = TRUE;
             package->ListingFileSystem = &fileSystem;
             const BOOL executed = ExecuteCommand(
@@ -4086,6 +4719,8 @@ BOOL PackageManager::ListFileSystem(
                 fileSystem.ListHandler.c_str(), invocationJson);
             package->FileSystemListing = FALSE;
             package->ListingFileSystem = NULL;
+            package->PublishPartialFileSystemItems = NULL;
+            package->PartialListingView = NULL;
             if (!executed)
             {
                 package->PendingFileSystemItems.clear();
@@ -5015,6 +5650,89 @@ BOOL WINAPI PackageManager::RuntimeEventCallback(
         frame.c_str(), static_cast<DWORD>(frame.size()));
 }
 
+static void SkipJsonSpace(const std::string& text, size_t* position)
+{
+    while (*position < text.size() &&
+           (text[*position] == ' ' || text[*position] == '\t' ||
+            text[*position] == '\r' || text[*position] == '\n'))
+        ++(*position);
+}
+
+static BOOL CollectUtf8Values(const char* payload, const char* arrayName,
+                              const char* singleName, int limit,
+                              std::vector<std::string>* values, BOOL* tooMany)
+{
+    if (values == NULL || tooMany == NULL)
+        return FALSE;
+    values->clear();
+    *tooMany = FALSE;
+    std::string raw;
+    if (!Runtime::Protocol::Json::FindRawMember(payload, arrayName, &raw) &&
+        (singleName == NULL ||
+         !Runtime::Protocol::Json::FindRawMember(payload, singleName, &raw)))
+        return FALSE;
+    size_t position = 0;
+    SkipJsonSpace(raw, &position);
+    if (position < raw.size() && raw[position] == '"')
+    {
+        std::string value;
+        if (!Runtime::Protocol::Json::ReadString(raw, &position, &value) || value.empty())
+            return FALSE;
+        values->push_back(value);
+        return TRUE;
+    }
+    if (position >= raw.size() || raw[position] != '[')
+        return FALSE;
+    ++position;
+    SkipJsonSpace(raw, &position);
+    if (position < raw.size() && raw[position] == ']')
+        return FALSE;
+    while (position < raw.size())
+    {
+        SkipJsonSpace(raw, &position);
+        std::string value;
+        if (position >= raw.size() || raw[position] != '"' ||
+            !Runtime::Protocol::Json::ReadString(raw, &position, &value) ||
+            value.empty())
+            return FALSE;
+        values->push_back(value);
+        if (static_cast<int>(values->size()) > limit)
+        {
+            *tooMany = TRUE;
+            return FALSE;
+        }
+        SkipJsonSpace(raw, &position);
+        if (position < raw.size() && raw[position] == ',')
+        {
+            ++position;
+            continue;
+        }
+        return position < raw.size() && raw[position] == ']';
+    }
+    return FALSE;
+}
+
+static const char* PathOperationName(int code)
+{
+    if (code == SAL_PATHOP_OK)
+        return "ok";
+    if (code == SAL_PATHOP_CANCEL)
+        return "cancel";
+    if (code == SAL_PATHOP_NOT_AVAILABLE)
+        return "not_available";
+    return "error";
+}
+
+static std::string PathOperationJson(const CSalamanderPathOperationResult& operation)
+{
+    return std::string("{\"ok\":") +
+           (operation.Code == SAL_PATHOP_OK ? "true" : "false") +
+           ",\"result\":\"" + PathOperationName(operation.Code) +
+           "\",\"started\":" + (operation.Started ? "true" : "false") +
+           ",\"accepted\":" + std::to_string(operation.Accepted) +
+           ",\"rejected\":" + std::to_string(operation.Rejected) + "}";
+}
+
 BOOL WINAPI PackageManager::HostDispatch(
     void* context, Runtime::Protocol::MessageType type, ULONGLONG requestId,
     const char* payloadJson, char* resultJson, DWORD resultCapacity, DWORD* resultLength)
@@ -5030,22 +5748,26 @@ BOOL WINAPI PackageManager::HostDispatch(
     PackageManager* owner = package->Owner;
     if (type == Runtime::Protocol::MessageHello)
         return CopyResult(
-            "{\"ok\":true,\"protocol\":1,\"services\":[\"commands\",\"fileOperations\",\"fileSystem\",\"sides\",\"storage\",\"ui\",\"events\",\"runtimes\"]}",
+            "{\"ok\":true,\"protocol\":1,\"services\":[\"commands\",\"fileOperations\",\"icons\",\"fileSystem\",\"sides\",\"storage\",\"ui\",\"events\",\"runtimes\"]}",
             resultJson, resultCapacity, resultLength);
     if (type != Runtime::Protocol::MessageCall)
         return FALSE;
     std::string method;
     if (!Runtime::Protocol::Json::FindStringMember(payloadJson, "method", &method))
         return FALSE;
-    // fileSystem.addItem only appends to the listing that is owned by the
-    // current ListFileSystem call. Keep it on that worker thread: routing
-    // every item through the UI thread both stalls the panel and can prevent
-    // an asynchronous listing from completing while Salamander is inside a
+    // fileSystem item changes only mutate the listing owned by the current
+    // ListFileSystem call. Keep them on that worker thread: routing every
+    // item through the UI thread both stalls the panel and can prevent an
+    // asynchronous listing from completing while Salamander is inside a
     // plug-in callback. FileSystemExecutionLock serializes listings, so the
     // pending vector has a single writer for the whole operation.
     const BOOL backgroundFileSystemItem =
         (method == "salamander.fileSystem.addItem" ||
-         method == "salamander.fileSystem.addItems") &&
+         method == "salamander.fileSystem.addItems" ||
+         method == "salamander.fileSystem.updateItem" ||
+         method == "salamander.fileSystem.updateItems" ||
+         method == "salamander.fileSystem.removeItem" ||
+         method == "salamander.fileSystem.removeItems") &&
         package->FileSystemListing;
     if (CurrentMainThreadDispatch == NULL && owner->General != NULL &&
         !backgroundFileSystemItem)
@@ -5063,7 +5785,12 @@ BOOL WINAPI PackageManager::HostDispatch(
             method == "salamander.ui.fileProperties" ||
             method == "salamander.ui.messageBox" ||
             method == "salamander.ui.pickFile" ||
-            method == "salamander.ui.pickFolder";
+            method == "salamander.ui.pickFolder" ||
+            method == "salamander.fileOperations.copyPaths" ||
+            method == "salamander.fileOperations.movePaths" ||
+            method == "salamander.fileOperations.deletePaths" ||
+            method == "salamander.fileOperations.renamePath" ||
+            method == "salamander.fileOperations.createDirectoryPath";
         return owner->General->InvokeOnMainThread(
             HostDispatchOnMainThread, &call,
             interactiveModalCall ? INFINITE : 120000);
@@ -5208,14 +5935,17 @@ BOOL WINAPI PackageManager::HostDispatch(
             resultJson, resultCapacity, resultLength);
     }
     if (method == "salamander.fileSystem.addItem" ||
-        method == "salamander.fileSystem.addItems")
+        method == "salamander.fileSystem.addItems" ||
+        method == "salamander.fileSystem.updateItem" ||
+        method == "salamander.fileSystem.updateItems")
     {
         if (!package->FileSystemListing)
             return CopyResult(
                 "{\"ok\":false,\"error\":\"No file-system listing is active\",\"code\":\"invalid_state\"}",
                 resultJson, resultCapacity, resultLength);
         std::vector<std::string> itemPayloads;
-        if (method == "salamander.fileSystem.addItems")
+        if (method == "salamander.fileSystem.addItems" ||
+            method == "salamander.fileSystem.updateItems")
         {
             std::string itemsJson;
             if (!Runtime::Protocol::Json::FindRawMember(
@@ -5225,10 +5955,16 @@ BOOL WINAPI PackageManager::HostDispatch(
                     resultJson, resultCapacity, resultLength);
             size_t position = 0;
             Runtime::Protocol::Json::SkipWhitespace(itemsJson, &position);
-            if (position >= itemsJson.size() || itemsJson[position] != '[')
+            if (position >= itemsJson.size() ||
+                (itemsJson[position] != '[' && itemsJson[position] != '{'))
                 return CopyResult(
                     "{\"ok\":false,\"error\":\"File-system item batch requires an items array\",\"code\":\"invalid_argument\"}",
                     resultJson, resultCapacity, resultLength);
+            // PowerShell ConvertTo-Json unwraps a one-element array into an object.
+            if (itemsJson[position] == '{')
+                itemPayloads.push_back(itemsJson);
+            else
+            {
             ++position;
             Runtime::Protocol::Json::SkipWhitespace(itemsJson, &position);
             while (position < itemsJson.size() && itemsJson[position] != ']')
@@ -5265,14 +6001,13 @@ BOOL WINAPI PackageManager::HostDispatch(
                 return CopyResult(
                     "{\"ok\":false,\"error\":\"File-system item batch contains invalid JSON\",\"code\":\"invalid_argument\"}",
                     resultJson, resultCapacity, resultLength);
+            }
         }
         else
             itemPayloads.push_back(payloadJson);
-        if (package->PendingFileSystemItems.size() + itemPayloads.size() > 4096)
-            return CopyResult(
-                "{\"ok\":false,\"error\":\"File-system listing contains more than 4096 items\",\"code\":\"limit_exceeded\"}",
-                resultJson, resultCapacity, resultLength);
         const size_t originalCount = package->PendingFileSystemItems.size();
+        std::vector<FileSystemItem> parsedItems;
+        parsedItems.reserve(itemPayloads.size());
         for (size_t itemIndex = 0; itemIndex < itemPayloads.size(); ++itemIndex)
         {
             const char* itemJson = itemPayloads[itemIndex].c_str();
@@ -5343,13 +6078,159 @@ BOOL WINAPI PackageManager::HostDispatch(
                 package->PendingFileSystemItems.resize(originalCount);
                 return CopyResult(error, resultJson, resultCapacity, resultLength);
             }
-            package->PendingFileSystemItems.push_back(item);
+            parsedItems.push_back(item);
+        }
+        size_t projectedCount = package->PendingFileSystemItems.size();
+        for (size_t parsedIndex = 0; parsedIndex < parsedItems.size(); ++parsedIndex)
+        {
+            BOOL known = FALSE;
+            for (size_t pendingIndex = 0;
+                 pendingIndex < package->PendingFileSystemItems.size(); ++pendingIndex)
+            {
+                if (package->PendingFileSystemItems[pendingIndex].Id ==
+                    parsedItems[parsedIndex].Id)
+                {
+                    known = TRUE;
+                    break;
+                }
+            }
+            if (!known)
+            {
+                for (size_t earlier = 0; earlier < parsedIndex; ++earlier)
+                {
+                    if (parsedItems[earlier].Id == parsedItems[parsedIndex].Id)
+                    {
+                        known = TRUE;
+                        break;
+                    }
+                }
+            }
+            if (!known)
+                ++projectedCount;
+        }
+        if (projectedCount > 4096)
+        {
+            package->PendingFileSystemItems.resize(originalCount);
+            return CopyResult(
+                "{\"ok\":false,\"error\":\"File-system listing contains more than 4096 items\",\"code\":\"limit_exceeded\"}",
+                resultJson, resultCapacity, resultLength);
+        }
+        size_t updatedCount = 0;
+        size_t insertedCount = 0;
+        for (size_t parsedIndex = 0; parsedIndex < parsedItems.size(); ++parsedIndex)
+        {
+            BOOL replaced = FALSE;
+            for (size_t pendingIndex = 0;
+                 pendingIndex < package->PendingFileSystemItems.size(); ++pendingIndex)
+            {
+                if (package->PendingFileSystemItems[pendingIndex].Id !=
+                    parsedItems[parsedIndex].Id)
+                    continue;
+                package->PendingFileSystemItems[pendingIndex] = parsedItems[parsedIndex];
+                replaced = TRUE;
+                break;
+            }
+            if (replaced)
+                ++updatedCount;
+            else
+            {
+                package->PendingFileSystemItems.push_back(parsedItems[parsedIndex]);
+                ++insertedCount;
+            }
+        }
+        if (package->PublishPartialFileSystemItems != NULL)
+            package->PublishPartialFileSystemItems(package);
+        const BOOL updating =
+            method == "salamander.fileSystem.updateItem" ||
+            method == "salamander.fileSystem.updateItems";
+        if (updating)
+        {
+            return CopyResult(
+                std::string("{\"ok\":true,\"updated\":true,\"updatedCount\":") +
+                    std::to_string(updatedCount) + ",\"addedCount\":" +
+                    std::to_string(insertedCount) + "}",
+                resultJson, resultCapacity, resultLength);
         }
         char addedCount[32];
         _ui64toa_s(itemPayloads.size(), addedCount, _countof(addedCount), 10);
         return CopyResult(
             std::string("{\"ok\":true,\"added\":true,\"addedCount\":") +
                 addedCount + "}",
+            resultJson, resultCapacity, resultLength);
+    }
+    if (method == "salamander.fileSystem.removeItem" ||
+        method == "salamander.fileSystem.removeItems")
+    {
+        if (!package->FileSystemListing)
+            return CopyResult(
+                "{\"ok\":false,\"error\":\"No file-system listing is active\",\"code\":\"invalid_state\"}",
+                resultJson, resultCapacity, resultLength);
+        std::vector<std::string> ids;
+        if (method == "salamander.fileSystem.removeItems")
+        {
+            std::string idsJson;
+            if (!Runtime::Protocol::Json::FindRawMember(payloadJson, "ids", &idsJson))
+                return CopyResult(
+                    "{\"ok\":false,\"error\":\"File-system removal requires an ids array\",\"code\":\"invalid_argument\"}",
+                    resultJson, resultCapacity, resultLength);
+            size_t position = 0;
+            Runtime::Protocol::Json::SkipWhitespace(idsJson, &position);
+            if (position >= idsJson.size() || idsJson[position] != '[')
+                return CopyResult(
+                    "{\"ok\":false,\"error\":\"File-system removal requires an ids array\",\"code\":\"invalid_argument\"}",
+                    resultJson, resultCapacity, resultLength);
+            ++position;
+            Runtime::Protocol::Json::SkipWhitespace(idsJson, &position);
+            while (position < idsJson.size() && idsJson[position] != ']')
+            {
+                std::string id;
+                if (!Runtime::Protocol::Json::ReadString(idsJson, &position, &id))
+                    return CopyResult(
+                        "{\"ok\":false,\"error\":\"File-system removal ids must be strings\",\"code\":\"invalid_argument\"}",
+                        resultJson, resultCapacity, resultLength);
+                ids.push_back(id);
+                Runtime::Protocol::Json::SkipWhitespace(idsJson, &position);
+                if (position >= idsJson.size() ||
+                    (idsJson[position] != ',' && idsJson[position] != ']'))
+                    return CopyResult(
+                        "{\"ok\":false,\"error\":\"File-system removal contains invalid JSON\",\"code\":\"invalid_argument\"}",
+                        resultJson, resultCapacity, resultLength);
+                if (idsJson[position] == ',')
+                {
+                    ++position;
+                    Runtime::Protocol::Json::SkipWhitespace(idsJson, &position);
+                }
+            }
+        }
+        else
+        {
+            std::string id;
+            if (!Runtime::Protocol::Json::FindStringMember(payloadJson, "id", &id))
+                return CopyResult(
+                    "{\"ok\":false,\"error\":\"File-system removal requires an id\",\"code\":\"invalid_argument\"}",
+                    resultJson, resultCapacity, resultLength);
+            ids.push_back(id);
+        }
+        size_t removedCount = 0;
+        for (size_t idIndex = 0; idIndex < ids.size(); ++idIndex)
+        {
+            for (size_t pendingIndex = package->PendingFileSystemItems.size();
+                 pendingIndex > 0; --pendingIndex)
+            {
+                if (package->PendingFileSystemItems[pendingIndex - 1].Id != ids[idIndex])
+                    continue;
+                package->PendingFileSystemItems.erase(
+                    package->PendingFileSystemItems.begin() +
+                    static_cast<std::vector<FileSystemItem>::difference_type>(pendingIndex - 1));
+                ++removedCount;
+                break;
+            }
+        }
+        if (package->PublishPartialFileSystemItems != NULL)
+            package->PublishPartialFileSystemItems(package);
+        return CopyResult(
+            std::string("{\"ok\":true,\"removed\":true,\"removedCount\":") +
+                std::to_string(removedCount) + "}",
             resultJson, resultCapacity, resultLength);
     }
     if (method == "salamander.events.unsubscribe")
@@ -5580,6 +6461,160 @@ BOOL WINAPI PackageManager::HostDispatch(
         return CopyResult(
             "{\"ok\":true,\"updated\":true}",
             resultJson, resultCapacity, resultLength);
+    }
+    if (method == "salamander.icons.lookup")
+    {
+        if (owner->General == NULL)
+            return CopyResult(
+                "{\"ok\":false,\"error\":\"not_available\",\"result\":\"not_available\"}",
+                resultJson, resultCapacity, resultLength);
+        std::vector<std::string> paths;
+        BOOL tooMany = FALSE;
+        if (!CollectUtf8Values(payloadJson, "paths", "path", 16, &paths, &tooMany))
+        {
+            return CopyResult(
+                tooMany
+                    ? "{\"ok\":false,\"error\":\"icon batch is limited to 16 paths\",\"result\":\"error\"}"
+                    : "{\"ok\":false,\"error\":\"paths are required\",\"result\":\"error\"}",
+                resultJson, resultCapacity, resultLength);
+        }
+        int size = 16;
+        Runtime::Protocol::Json::FindIntegerMember(payloadJson, "size", &size);
+        if (size != 16 && size != 32 && size != 48)
+            size = 16;
+        BOOL fallback = TRUE;
+        BOOL directory = FALSE;
+        Runtime::Protocol::Json::FindBoolMember(payloadJson, "fallback", &fallback);
+        Runtime::Protocol::Json::FindBoolMember(payloadJson, "directory", &directory);
+        std::string response = "{\"ok\":true,\"icons\":[";
+        for (size_t index = 0; index < paths.size(); ++index)
+        {
+            BYTE* png = NULL;
+            DWORD pngSize = 0;
+            int width = 0;
+            int height = 0;
+            BOOL usedFallback = FALSE;
+            const BOOL found = owner->General->LookupFileIconPng(
+                paths[index].c_str(), size, fallback, directory,
+                &png, &pngSize, &width, &height, &usedFallback);
+            if (index != 0)
+                response += ",";
+            response += std::string("{\"path\":\"") + JsonEscape(paths[index].c_str()) +
+                        "\",\"ok\":" + (found && png != NULL ? "true" : "false");
+            if (found && png != NULL && pngSize > 0)
+            {
+                std::vector<unsigned char> bytes(png, png + pngSize);
+                response += std::string(",\"png\":\"") + Base64Encode(bytes) +
+                            "\",\"width\":" + std::to_string(width) +
+                            ",\"height\":" + std::to_string(height) +
+                            ",\"fallback\":" + (usedFallback ? "true" : "false");
+            }
+            response += "}";
+            if (png != NULL)
+                free(png);
+        }
+        response += "]}";
+        return CopyResult(response, resultJson, resultCapacity, resultLength);
+    }
+    if (method == "salamander.fileOperations.copyPaths" ||
+        method == "salamander.fileOperations.movePaths" ||
+        method == "salamander.fileOperations.deletePaths" ||
+        method == "salamander.fileOperations.renamePath" ||
+        method == "salamander.fileOperations.createDirectoryPath")
+    {
+        if (owner->General == NULL)
+            return CopyResult(
+                "{\"ok\":false,\"result\":\"not_available\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        std::vector<std::string> utf8Paths;
+        BOOL tooMany = FALSE;
+        if (!CollectUtf8Values(payloadJson, "paths", "path", 1024, &utf8Paths, &tooMany))
+        {
+            return CopyResult(
+                tooMany
+                    ? "{\"ok\":false,\"result\":\"error\",\"error\":\"path list is limited to 1024 paths\",\"started\":false,\"accepted\":0,\"rejected\":0}"
+                    : "{\"ok\":false,\"result\":\"error\",\"error\":\"paths are required\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        }
+        std::vector<std::wstring> widePaths;
+        widePaths.reserve(utf8Paths.size());
+        BOOL pathsAreWide = TRUE;
+        for (size_t index = 0; index < utf8Paths.size(); ++index)
+        {
+            std::wstring item;
+            if (!ToWide(utf8Paths[index], &item) || item.empty())
+            {
+                pathsAreWide = FALSE;
+                break;
+            }
+            widePaths.push_back(item);
+        }
+        if (!pathsAreWide)
+            return CopyResult(
+                "{\"ok\":false,\"result\":\"error\",\"error\":\"path is not valid UTF-8\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        if ((method == "salamander.fileOperations.renamePath" ||
+             method == "salamander.fileOperations.createDirectoryPath") &&
+            widePaths.size() != 1)
+        {
+            return CopyResult(
+                "{\"ok\":false,\"result\":\"error\",\"error\":\"one path is required\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        }
+        std::vector<const wchar_t*> pathPointers(widePaths.size());
+        for (size_t index = 0; index < widePaths.size(); ++index)
+            pathPointers[index] = widePaths[index].c_str();
+        CSalamanderPathOperationResult operation;
+        memset(&operation, 0, sizeof(operation));
+        operation.Code = SAL_PATHOP_ERROR;
+        if (method == "salamander.fileOperations.copyPaths" ||
+            method == "salamander.fileOperations.movePaths")
+        {
+            std::string destinationUtf8;
+            std::wstring destination;
+            if (!Runtime::Protocol::Json::FindStringMember(
+                    payloadJson, "destination", &destinationUtf8) ||
+                destinationUtf8.empty() ||
+                !PackageManager::ToWide(destinationUtf8, &destination))
+            {
+                return CopyResult(
+                    "{\"ok\":false,\"result\":\"error\",\"error\":\"destination is required\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                    resultJson, resultCapacity, resultLength);
+            }
+            owner->General->CopyMovePaths(
+                method == "salamander.fileOperations.copyPaths",
+                &pathPointers[0], static_cast<int>(pathPointers.size()),
+                destination.c_str(), &operation);
+        }
+        else if (method == "salamander.fileOperations.deletePaths")
+        {
+            BOOL permanent = FALSE;
+            Runtime::Protocol::Json::FindBoolMember(payloadJson, "permanent", &permanent);
+            owner->General->DeletePaths(
+                &pathPointers[0], static_cast<int>(pathPointers.size()),
+                permanent, &operation);
+        }
+        else if (method == "salamander.fileOperations.renamePath")
+        {
+            std::string newNameUtf8;
+            std::wstring newName;
+            const wchar_t* newNamePointer = NULL;
+            if (Runtime::Protocol::Json::FindStringMember(
+                    payloadJson, "newName", &newNameUtf8) &&
+                !newNameUtf8.empty())
+            {
+                if (!PackageManager::ToWide(newNameUtf8, &newName))
+                    return CopyResult(
+                        "{\"ok\":false,\"result\":\"error\",\"error\":\"new name is not valid UTF-8\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                        resultJson, resultCapacity, resultLength);
+                newNamePointer = newName.c_str();
+            }
+            owner->General->RenamePath(widePaths[0].c_str(), newNamePointer, &operation);
+        }
+        else
+            owner->General->CreateDirectoryPath(widePaths[0].c_str(), &operation);
+        return CopyResult(
+            PathOperationJson(operation), resultJson, resultCapacity, resultLength);
     }
     if (method == "salamander.fileOperations.rename" ||
         method == "salamander.fileOperations.copy" ||
@@ -7276,6 +8311,414 @@ void PackageManager::RegisterToolbarButtons()
             General->RegisterToolbarButton(&button);
         }
     }
+}
+
+BOOL PackageManager::BuildChangeDriveMenu(
+    CGUIMenuPopupAbstract* menu, DWORD eventMask, int iconSize,
+    HIMAGELIST* imageList, HIMAGELIST* hotImageList)
+{
+    if (imageList != NULL)
+        *imageList = NULL;
+    if (hotImageList != NULL)
+        *hotImageList = NULL;
+    if (menu == NULL || imageList == NULL || hotImageList == NULL ||
+        iconSize <= 0)
+        return FALSE;
+
+    struct Entry
+    {
+        DWORD Id;
+        std::string Title;
+        std::string IconPath;
+        std::string IconDarkPath;
+        BOOL Enabled;
+        int ImageIndex;
+    };
+    struct Block
+    {
+        bool IsSubmenu;
+        std::string Title;
+        std::string IconPath;
+        std::string IconDarkPath;
+        BOOL Enabled;
+        int ImageIndex;
+        std::vector<Entry> Entries;
+
+        Block() : IsSubmenu(false), Enabled(TRUE), ImageIndex(-1) {}
+    };
+    std::vector<Block> blocks;
+    std::vector<int> seenCommandIds;
+
+    for (size_t p = 0; p < Packages.size(); ++p)
+    {
+        Package* package = Packages[p];
+        if (package == NULL || !package->RuntimeUsable)
+            continue;
+
+        int packageMenuCommandCount = 0;
+        bool hasToolbarMenu = false;
+        bool toolbarMenuEnabled = false;
+        std::string toolbarMenuTitle;
+        for (size_t c = 0; c < package->Manifest.Commands.size(); ++c)
+        {
+            const CExtensionManifestCommand& command =
+                package->Manifest.Commands[c];
+            if (command.Visible && command.Menu != "none")
+                ++packageMenuCommandCount;
+            if (!command.Visible || !command.Toolbar || !command.ToolbarMenu)
+                continue;
+            if (!hasToolbarMenu)
+                toolbarMenuTitle = command.Title;
+            hasToolbarMenu = true;
+            for (size_t child = 0;
+                 child < package->Manifest.Commands.size(); ++child)
+            {
+                const CExtensionManifestCommand& menuCommand =
+                    package->Manifest.Commands[child];
+                if (menuCommand.Visible && menuCommand.Enabled &&
+                    (menuCommand.Menu == "plugin" ||
+                     menuCommand.Menu == "both"))
+                    toolbarMenuEnabled = true;
+            }
+        }
+
+        std::vector<Entry> packageEntries;
+        for (size_t c = 0; c < package->Manifest.Commands.size(); ++c)
+        {
+            const CExtensionManifestCommand& command =
+                package->Manifest.Commands[c];
+            // MenuExtension::BuildMenu includes every visible command whose
+            // menu is not "none", including context-scoped menu commands.
+            const bool inPluginMenu = command.Menu != "none";
+            const bool inExtensionBarButton =
+                command.Toolbar && !command.ToolbarMenu;
+            const bool inExtensionBarMenu = hasToolbarMenu &&
+                (command.Menu == "plugin" || command.Menu == "both");
+            if (!command.Visible ||
+                (!inPluginMenu && !inExtensionBarButton) ||
+                command.Title.empty() || c >= package->CommandIds.size())
+                continue;
+
+            const int commandId = package->CommandIds[c];
+            if (std::find(seenCommandIds.begin(), seenCommandIds.end(), commandId) !=
+                seenCommandIds.end())
+                continue;
+            seenCommandIds.push_back(commandId);
+
+            Entry entry;
+            entry.Id = static_cast<DWORD>(commandId);
+            entry.Title = command.Title;
+            entry.Enabled = command.Enabled ? TRUE : FALSE;
+            entry.ImageIndex = -1;
+            if (inPluginMenu)
+            {
+                if (Menu != NULL)
+                {
+                    const DWORD state = Menu->GetMenuItemState(commandId, eventMask);
+                    const bool pluginMenuEnabled =
+                        (state & MENU_ITEM_STATE_ENABLED) != 0;
+                    const bool extensionBarEnabled =
+                        (inExtensionBarButton || inExtensionBarMenu) &&
+                        command.Enabled;
+                    entry.Enabled =
+                        (pluginMenuEnabled || extensionBarEnabled) ? TRUE : FALSE;
+                }
+                if (c < package->CommandIconPaths.size())
+                    entry.IconPath = package->CommandIconPaths[c];
+                if (c < package->CommandIconDarkPaths.size())
+                    entry.IconDarkPath = package->CommandIconDarkPaths[c];
+                if (entry.IconPath.empty() &&
+                    (inExtensionBarButton || inExtensionBarMenu))
+                {
+                    entry.IconPath = package->IconPath;
+                    entry.IconDarkPath = package->IconDarkPath;
+                }
+            }
+            else
+            {
+                // Direct Extension Bar buttons use the package icon.
+                entry.IconPath = package->IconPath;
+                entry.IconDarkPath = package->IconDarkPath;
+            }
+            packageEntries.push_back(entry);
+        }
+
+        if (packageEntries.empty())
+            continue;
+
+        Block block;
+        block.IsSubmenu = hasToolbarMenu || packageMenuCommandCount > 1;
+        block.Entries.swap(packageEntries);
+        if (block.IsSubmenu)
+        {
+            if (hasToolbarMenu && !toolbarMenuTitle.empty())
+                block.Title = toolbarMenuTitle;
+            else
+            {
+                char packageTitle[256];
+                StringCchCopyA(
+                    packageTitle, _countof(packageTitle),
+                    package->Manifest.Name.empty()
+                        ? package->Id.c_str()
+                        : package->Manifest.Name.c_str());
+                if (General != NULL)
+                    General->DuplicateAmpersands(
+                        packageTitle, _countof(packageTitle));
+                block.Title = packageTitle;
+            }
+            block.IconPath = package->IconPath;
+            block.IconDarkPath = package->IconDarkPath;
+            // MenuExtension groups are always openable. Extension Bar dropdowns
+            // are enabled if any visible plugin/both child is enabled.
+            bool packageHasEnabledEntry = false;
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+                if (block.Entries[e].Enabled)
+                    packageHasEnabledEntry = true;
+            block.Enabled = packageMenuCommandCount > 1 ||
+                                    toolbarMenuEnabled || packageHasEnabledEntry
+                                ? TRUE
+                                : FALSE;
+        }
+        blocks.push_back(block);
+    }
+
+    Entry reference;
+    reference.Id = static_cast<DWORD>(CommandOpenAutomationApiReference);
+    reference.Title = "Automation API &Reference...";
+    reference.Enabled = Menu != NULL &&
+                        (Menu->GetMenuItemState(
+                             CommandOpenAutomationApiReference, eventMask) &
+                         MENU_ITEM_STATE_ENABLED) != 0;
+    reference.ImageIndex = -1;
+
+    int iconCount = 0;
+    for (size_t b = 0; b < blocks.size(); ++b)
+    {
+        Block& block = blocks[b];
+        if (block.IsSubmenu && !block.IconPath.empty())
+            block.ImageIndex = iconCount++;
+        for (size_t e = 0; e < block.Entries.size(); ++e)
+        {
+            if (!block.Entries[e].IconPath.empty())
+                block.Entries[e].ImageIndex = iconCount++;
+        }
+    }
+
+    // These manifest icons are chosen at runtime from installed extensions,
+    // so fixed IDX_TB_* image-list entries cannot represent them. Use the
+    // dynamic-menu image-list path and let the host retain the lists through
+    // the root Change Drive menu's tracking lifetime.
+    CGUIIconListAbstract* colorIcons = NULL;
+    CGUIIconListAbstract* grayIcons = NULL;
+    if (iconCount > 0 && SalamanderGUI != NULL)
+    {
+        colorIcons = SalamanderGUI->CreateIconList();
+        if (colorIcons == NULL ||
+            !colorIcons->Create(iconSize, iconSize, iconCount))
+        {
+            if (colorIcons != NULL)
+                SalamanderGUI->DestroyIconList(colorIcons);
+            colorIcons = NULL;
+        }
+    }
+    if (colorIcons != NULL)
+    {
+        int imageIndex = 0;
+        const auto replaceIcon = [&](const std::string& iconPath,
+                                     const std::string& iconDarkPath,
+                                     int index) -> BOOL
+        {
+            const bool useDarkIcon =
+                DarkModeIsWindowsDarkSchemeSelected() &&
+                !iconDarkPath.empty();
+            const char* preferredPath =
+                useDarkIcon ? iconDarkPath.c_str() : iconPath.c_str();
+            HICON icon = SalamanderGUI->CreateSVGIcon(preferredPath, iconSize);
+            if (icon == NULL && useDarkIcon)
+                icon = SalamanderGUI->CreateSVGIcon(
+                    iconPath.c_str(), iconSize);
+            if (icon != NULL)
+            {
+                const BOOL replaced = colorIcons->ReplaceIcon(index, icon);
+                DestroyIcon(icon);
+                return replaced;
+            }
+            return FALSE;
+        };
+        for (size_t b = 0; b < blocks.size(); ++b)
+        {
+            Block& block = blocks[b];
+            if (block.IsSubmenu && !block.IconPath.empty())
+            {
+                if (!replaceIcon(block.IconPath, block.IconDarkPath, imageIndex))
+                    block.ImageIndex = -1;
+                ++imageIndex;
+            }
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+            {
+                Entry& entry = block.Entries[e];
+                if (entry.IconPath.empty())
+                    continue;
+                if (!replaceIcon(entry.IconPath, entry.IconDarkPath, imageIndex))
+                    entry.ImageIndex = -1;
+                ++imageIndex;
+            }
+        }
+
+        grayIcons = SalamanderGUI->CreateIconList();
+        if (grayIcons == NULL || !grayIcons->CreateAsCopy(colorIcons, TRUE))
+        {
+            if (grayIcons != NULL)
+                SalamanderGUI->DestroyIconList(grayIcons);
+            grayIcons = NULL;
+        }
+        if (grayIcons != NULL)
+        {
+            *imageList = grayIcons->GetImageList();
+            *hotImageList = colorIcons->GetImageList();
+            if (*imageList == NULL || *hotImageList == NULL)
+            {
+                if (*imageList != NULL)
+                    ImageList_Destroy(*imageList);
+                if (*hotImageList != NULL)
+                    ImageList_Destroy(*hotImageList);
+                *imageList = NULL;
+                *hotImageList = NULL;
+            }
+            SalamanderGUI->DestroyIconList(grayIcons);
+            grayIcons = NULL;
+        }
+        SalamanderGUI->DestroyIconList(colorIcons);
+        colorIcons = NULL;
+    }
+    if (*imageList == NULL || *hotImageList == NULL)
+    {
+        for (size_t b = 0; b < blocks.size(); ++b)
+        {
+            blocks[b].ImageIndex = -1;
+            for (size_t e = 0; e < blocks[b].Entries.size(); ++e)
+                blocks[b].Entries[e].ImageIndex = -1;
+        }
+    }
+
+    const auto destroyImageLists = [&]()
+    {
+        if (*imageList != NULL)
+            ImageList_Destroy(*imageList);
+        if (*hotImageList != NULL && *hotImageList != *imageList)
+            ImageList_Destroy(*hotImageList);
+        *imageList = NULL;
+        *hotImageList = NULL;
+    };
+    const auto insertEntry = [](CGUIMenuPopupAbstract* target,
+                                const Entry& entry) -> BOOL
+    {
+        MENU_ITEM_INFO info = {};
+        info.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID |
+                    MENU_MASK_STATE | MENU_MASK_IMAGEINDEX;
+        info.Type = MENU_TYPE_STRING;
+        info.State = entry.Enabled ? 0 : MENU_STATE_GRAYED;
+        info.ID = entry.Id;
+        info.String = const_cast<char*>(entry.Title.c_str());
+        info.ImageIndex = entry.ImageIndex;
+        return target->InsertItem(static_cast<DWORD>(-1), TRUE, &info);
+    };
+
+    for (size_t b = 0; b < blocks.size(); ++b)
+    {
+        const Block& block = blocks[b];
+        if (!block.IsSubmenu)
+        {
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+            {
+                if (!insertEntry(menu, block.Entries[e]))
+                {
+                    destroyImageLists();
+                    return FALSE;
+                }
+            }
+            continue;
+        }
+
+        CGUIMenuPopupAbstract* extensionMenu = SalamanderGUI != NULL
+                                                  ? SalamanderGUI->CreateMenuPopup()
+                                                  : NULL;
+        if (extensionMenu == NULL)
+        {
+            // Preserve the complete command union if a package submenu cannot
+            // be allocated; only the grouping degrades to a flat list.
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+            {
+                if (!insertEntry(menu, block.Entries[e]))
+                {
+                    destroyImageLists();
+                    return FALSE;
+                }
+            }
+            continue;
+        }
+
+        BOOL childItemsInserted = TRUE;
+        for (size_t e = 0; e < block.Entries.size(); ++e)
+        {
+            if (!insertEntry(extensionMenu, block.Entries[e]))
+            {
+                childItemsInserted = FALSE;
+                break;
+            }
+        }
+        if (!childItemsInserted)
+        {
+            SalamanderGUI->DestroyMenuPopup(extensionMenu);
+            destroyImageLists();
+            return FALSE;
+        }
+        extensionMenu->SetPopupID(0);
+
+        MENU_ITEM_INFO groupInfo = {};
+        groupInfo.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID |
+                         MENU_MASK_SUBMENU | MENU_MASK_STATE |
+                         MENU_MASK_IMAGEINDEX;
+        groupInfo.Type = MENU_TYPE_STRING;
+        groupInfo.State = block.Enabled ? 0 : MENU_STATE_GRAYED;
+        groupInfo.ID = 0;
+        groupInfo.SubMenu = extensionMenu;
+        groupInfo.String = const_cast<char*>(block.Title.c_str());
+        groupInfo.ImageIndex = block.ImageIndex;
+        if (!menu->InsertItem(static_cast<DWORD>(-1), TRUE, &groupInfo))
+        {
+            SalamanderGUI->DestroyMenuPopup(extensionMenu);
+            destroyImageLists();
+            return FALSE;
+        }
+    }
+
+    if (!blocks.empty())
+    {
+        MENU_ITEM_INFO separator = {};
+        separator.Mask = MENU_MASK_TYPE;
+        separator.Type = MENU_TYPE_SEPARATOR;
+        if (!menu->InsertItem(static_cast<DWORD>(-1), TRUE, &separator))
+        {
+            destroyImageLists();
+            return FALSE;
+        }
+    }
+
+    MENU_ITEM_INFO referenceInfo = {};
+    referenceInfo.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID |
+                         MENU_MASK_STATE | MENU_MASK_IMAGEINDEX;
+    referenceInfo.Type = MENU_TYPE_STRING;
+    referenceInfo.State = reference.Enabled ? 0 : MENU_STATE_GRAYED;
+    referenceInfo.ID = reference.Id;
+    referenceInfo.String = const_cast<char*>(reference.Title.c_str());
+    referenceInfo.ImageIndex = -1;
+    if (!menu->InsertItem(static_cast<DWORD>(-1), TRUE, &referenceInfo))
+    {
+        destroyImageLists();
+        return FALSE;
+    }
+    return TRUE;
 }
 
 void PackageManager::UnregisterToolbarButtons()

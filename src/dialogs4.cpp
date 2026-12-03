@@ -2,6 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-02 | Default the Change Drive block order to plug-ins, Hot Paths, WSL. | WSL stays at the end until the user moves that block. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-12-02 | Forget an old operation journal when recovery is enabled. | Turning the option on must not offer an operation from before it was enabled. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-12-02 | Add the interrupted-operation checkbox. | Recovery stays off until the user enables it on File Operations. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-12-02 | Keep WSL distributions off the Drive Bar until requested. | The Change Drive menu lists them without adding bar buttons by default. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-11-27 | Route the viewer's Configuration command to Internal Viewer settings. | Keep it out of the File Associations page after the tree moved. | https://github.com/KRtkovo-eu-AI/salamander/issues/861 | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-26 | Enable and expose colored working directory history icons. | Allow users to switch between colored and standard icons. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
 // | 2026-11-09 | Default Change Drive menu to show Plugin items first. | Preserve the current block order unless the user chooses Hot Paths first. | https://github.com/KRtkovo-eu-AI/salamander/issues/772 | GPT-6 (Codex) |
 // | 2026-11-09 | Add custom viewer/editor pages below File Associations. | Expose saved named handlers as editable configuration targets. | https://github.com/KRtkovo-eu-AI/salamander/issues/733 | GPT-6 (Codex) |
 // | 2026-11-09 | Make extension bar visible by default in new default configuration. | Show the extension bar on clean install/default config so new users see it. | | opencode |
@@ -12,7 +18,6 @@
 // | 2026-11-08 | Restore the Internal Viewer configuration entry. | Keep the existing viewer settings accessible while leaving obsolete association pages hidden. | https://github.com/KRtkovo-eu-AI/salamander/issues/733 | OpenAI GPT-5.6 Luna Pro |
 // | 2026-11-08 | Register the canonical file-association page. | Make the new association editor the visible configuration entry point instead of the legacy pages. | https://github.com/KRtkovo-eu-AI/salamander/issues/733 | OpenAI GPT-5.6 Luna Pro |
 // | 2026-11-07 | Paint grouped property headers in ListView postpaint. | Preserve dark group headers after removing unsafe post-WM_PAINT client overpainting. | | GPT-5.6 Luna Pro |
-// CommentsTranslationProject: TRANSLATED
 
 #include "precomp.h"
 
@@ -20,6 +25,7 @@
 #include "usermenu.h"
 #include "edtlbwnd.h"
 #include "cfgdlg.h"
+#include "opjournal.h"
 #include "dialogs.h"
 #include "configstorage.h"
 #include "plugins.h"
@@ -613,6 +619,7 @@ CConfiguration::CConfiguration()
     SaveWorkDirs = FALSE; // by default save space in the registry, the list is large
     SaveNavigatedDirs = FALSE;
     WorkDirsHistoryScope = wdhsShared;
+    WorkDirHistoryColoredIcons = TRUE;
     EnableCmdLineHistory = TRUE;
     SaveCmdLineHistory = TRUE;
     //  LantasticCheck = FALSE;
@@ -625,6 +632,7 @@ CConfiguration::CConfiguration()
     CopyMoveLastConflictMode = CMCM_CURRENT;
     CopyMoveSsdParallelFiles = 2;
     CopyMoveNvmeParallelFiles = 4;
+    OperationJournal = FALSE;
     ReloadEnvVariables = TRUE;
     PathAutoComplete = TRUE;
     CreateDirAutoComplete = FALSE;
@@ -824,6 +832,8 @@ CConfiguration::CConfiguration()
     ChangeDriveShowNet = TRUE;
     ChangeDriveCloudStorage = TRUE;
     ChangeDriveHotPathsFirst = FALSE;
+    lstrcpyn(ChangeDriveBlockOrder, "phw", sizeof(ChangeDriveBlockOrder));
+    ChangeDriveShowWslDriveBar = FALSE;
 
     MenuIndex = 0;
     MenuBreak = TRUE;
@@ -930,6 +940,41 @@ CConfiguration::CConfiguration()
 #ifndef _WIN64
     AddX86OnlyPlugins = FALSE; // FIXME_X64_WINSCP
 #endif                         // _WIN64
+}
+
+void CConfiguration::NormalizeChangeDriveBlockOrder()
+{
+    const char required[] = "phw";
+    BOOL seen[3];
+    seen[0] = seen[1] = seen[2] = FALSE;
+    char normalized[4];
+    int count = 0;
+    if (ChangeDriveBlockOrder[0] == 0)
+        lstrcpyn(normalized, ChangeDriveHotPathsFirst ? "hpw" : "phw", sizeof(normalized));
+    else
+    {
+        for (const char* cursor = ChangeDriveBlockOrder; *cursor != 0 && count < 3; ++cursor)
+        {
+            const char* found = strchr(required, *cursor);
+            if (found == NULL)
+                continue;
+            const int index = (int)(found - required);
+            if (seen[index])
+                continue;
+            seen[index] = TRUE;
+            normalized[count++] = *cursor;
+        }
+        for (int index = 0; index < 3; ++index)
+        {
+            if (!seen[index])
+                normalized[count++] = required[index];
+        }
+        normalized[count] = 0;
+    }
+    lstrcpyn(ChangeDriveBlockOrder, normalized, sizeof(ChangeDriveBlockOrder));
+    const char* hotPaths = strchr(ChangeDriveBlockOrder, 'h');
+    const char* plugins = strchr(ChangeDriveBlockOrder, 'p');
+    ChangeDriveHotPathsFirst = hotPaths != NULL && plugins != NULL && hotPaths < plugins;
 }
 
 CConfiguration::~CConfiguration()
@@ -1073,7 +1118,7 @@ CConfigurationDlg::CConfigurationDlg(HWND parent, CUserMenuItems* userMenuItems,
     : CTreePropDialog(parent, HLanguage, LoadStr(IDS_CONFIGURATION),
                       mode == 0 ? Configuration.LastFocusedPage : mode == 1 ? 17
                                                               : mode == 2   ? 16
-                                                             : mode == 3   ? 20
+                                                              : mode == CCFG_MODE_INTERNAL_VIEWER ? CCFG_PAGE_INTERNAL_VIEWER
                                                              : mode == 4   ? 20
                                                             : mode == 5   ? 1
                                                                           : 14 /* mode == 6 */,
@@ -1495,6 +1540,10 @@ void CCfgPageFileOperations::Transfer(CTransferInfo& ti)
 {
     ti.EditLine(IDC_COPYMOVE_SSD_PARALLEL, Configuration.CopyMoveSsdParallelFiles);
     ti.EditLine(IDC_COPYMOVE_NVME_PARALLEL, Configuration.CopyMoveNvmeParallelFiles);
+    const BOOL journalWasEnabled = Configuration.OperationJournal != 0;
+    ti.CheckBox(IDC_OPERATION_JOURNAL, Configuration.OperationJournal);
+    if (ti.Type == ttDataFromWindow && !journalWasEnabled && Configuration.OperationJournal != 0)
+        OperationJournalDiscard();
     HWND hConflict = GetDlgItem(HWindow, IDC_COPYMOVE_CONFLICT_PREFERENCE);
     if (hConflict != NULL)
     {
@@ -7993,6 +8042,9 @@ void CCfgPageHistory::Transfer(CTransferInfo& ti)
     CWorkDirsHistoryScope oldScope = (CWorkDirsHistoryScope)Configuration.WorkDirsHistoryScope;
     ti.RadioButton(IDC_HISTORY_WORKDIRS_SHARED, wdhsShared, Configuration.WorkDirsHistoryScope);
     ti.RadioButton(IDC_HISTORY_WORKDIRS_PER_TAB, wdhsPerTab, Configuration.WorkDirsHistoryScope);
+    // A previously built language pack may use the earlier dialog template.
+    if (GetDlgItem(HWindow, IDC_HISTORY_COLOREDICONS) != NULL)
+        ti.CheckBox(IDC_HISTORY_COLOREDICONS, Configuration.WorkDirHistoryColoredIcons);
 
     if (ti.Type == ttDataToWindow)
         EnableControls();

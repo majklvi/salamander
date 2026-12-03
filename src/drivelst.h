@@ -1,6 +1,11 @@
 ﻿// SPDX-FileCopyrightText: 2023 Open Salamander Authors
+// SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
-// CommentsTranslationProject: TRANSLATED
+// | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-02 | Add a WSL distribution drive type. | Installed distros are first-class Change Drive and optional Drive Bar entries. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-11-27 | Map nested Change Drive commands by stable plug-in identity. | Keep extension submenu commands executable after rebuilding and closing the popup. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Track Change Drive submenu commands and icon-list ownership. | Cascading plug-in commands must execute after the root menu closes. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Match the CPluginData forward declaration to its struct definition. | Avoid MSVC C4099 class-versus-struct warnings when including plug-in headers. | | openrouter/openai/gpt-6-luna-pro |
 
 #pragma once
 
@@ -9,6 +14,8 @@
 #ifndef SAL_MAX_PATH
 #define SAL_MAX_PATH 32768
 #endif
+
+#include <vector>
 
 #define ONEDRIVE_MAXBUSINESSDISPLAYNAME 500
 
@@ -84,6 +91,7 @@ enum CDriveTypeEnum
     drvtPluginFS,             // the plugin item: opened FS (active/disconnected)
     drvtPluginCmd,            // the plugin item: FS command
     drvtPluginFSInOtherPanel, // the plugin item: FS opened in other panel
+    drvtWsl,                  // installed WSL distribution, opened as \\wsl.localhost\<name>
 };
 
 BOOL GetChangeDriveUserFolderPath(CDriveTypeEnum driveType, char* path, int pathLen);
@@ -114,6 +122,20 @@ struct CDriveData
 class CMenuPopup;
 class CFilesWindow;
 class CDriveBar;
+struct CPluginData;
+
+struct CDriveMenuCommand
+{
+    DWORD MenuId;
+    int CommandId;
+    const char* DLLName; // stable plugin-owned identity; GetPluginData compares this pointer
+};
+
+struct CDriveMenuImageLists
+{
+    HIMAGELIST ImageList;
+    HIMAGELIST HotImageList;
+};
 
 class CDrivesList
 {
@@ -128,9 +150,13 @@ protected:
     TDirectArray<CDriveData>* Drives;
     CMenuPopup* MenuPopup;
     int FocusIndex; // what item from the Drives array should be focused
+    std::vector<CDriveMenuCommand> PluginMenuCommands;
+    std::vector<CDriveMenuImageLists> PluginMenuImageLists;
+    DWORD NextPluginMenuCommandId;
 
     DWORD CachedDrivesMask;        // bit array of drives, which we got during the last BuildData()
     DWORD CachedCloudStoragesMask; // bit array of cloud storages, which we got during the last BuildData()
+    char* CachedWslSignature;      // sorted installed distribution names from the last BuildData()
 
 public:
     // input:
@@ -138,11 +164,7 @@ public:
     // driveTypeParam = letter of the drive to activate (or 0 (PluginFS) or '\\' (UNC))
     CDrivesList(CFilesWindow* filesWindow, const char* currentPath, CDriveTypeEnum* driveType,
                 DWORD_PTR* driveTypeParam, int* postCmd, void** postCmdParam, BOOL* fromContextMenu);
-    ~CDrivesList()
-    {
-        delete Drives;
-        Drives = NULL;
-    }
+    ~CDrivesList();
 
     // adding an item to Driver array (used during BuildData from Plugins)
     void AddDrive(CDriveData& drv, int& index)
@@ -187,6 +209,7 @@ public:
     // helper function for adding an item to Drives
     void AddToDrives(CDriveData& drv, int textResId, char hotkey, CDriveTypeEnum driveType,
                      BOOL getGrayIcons, HICON icon, BOOL destroyIcon = TRUE, const char* itemText = NULL);
+    void AddWslDistributions(CDriveData& drv, BOOL getGrayIcons, BOOL forDriveBar);
 
     // sets *DriveType and *DriveTypeParam according to the index
     // returns FALSE if the index is out of range or the path cannot be revived
@@ -208,6 +231,7 @@ public:
     // if BuildDate() has not been called yet, returns 0
     // can be used for quick detection of any changes in the availability of cloud storages
     DWORD GetCachedCloudStoragesMask();
+    const char* GetCachedWslSignature();
 
     TDirectArray<CDriveData>* GetDrives() { return Drives; }
 
@@ -220,6 +244,8 @@ public:
 
 protected:
     BOOL LoadMenuFromData();
+    BOOL MapPluginMenuCommands(CMenuPopup* menu, const char* dllName);
+    void ReleasePluginMenuResources();
 
     void AddMountedFolderDrives(CDriveData& drv, BOOL getGrayIcons);
 

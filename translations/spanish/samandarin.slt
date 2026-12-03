@@ -5,9 +5,9 @@ VERSION,"0,11,0,197"
 
 [TRANSLATION]
 LANGID,3082
-AUTHOR,"KRtekTM"
+AUTHOR,"KRtekTM, Open Samandarin Authors"
 WEB,"open.samandarin.net"
-COMMENT,"automatic translate with gpt-5.4-nano"
+COMMENT,"spanish (automatic AI translation)"
 
 [STRINGTABLE 0]
 46,1,"Notificador de actualizaciones de Samandarin"
@@ -17,9 +17,9 @@ COMMENT,"automatic translate with gpt-5.4-nano"
 48,1,"Comprueba las versiones de GitHub y ofrece abrir la última compilación de Samandarin."
 49,1,"open.samandarin.netdownload"
 50,1,"Buscar actualizaciones ahora"
-51,1,"Excepción administrada inesperada:"
-52,1,"No se pudo inicializar el ayudante administrado de Samandarin.\nVerifique que Samandarin.Managed.dll esté ubicado junto al complemento."
-53,1,"No se pudo iniciar la comprobación de actualización administrada."
+51,1,"Error inesperado del actualizador nativo:"
+52,1,"No se pudo inicializar el actualizador nativo de Samandarin."
+53,1,"No se pudo iniciar la comprobación de actualizaciones."
 54,1,"Comando desconocido."
 55,1,"Hay disponible una compilación más reciente de Samandarin."
 56,1,"Versión actual: {0}"

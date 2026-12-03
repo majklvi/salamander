@@ -1,10 +1,28 @@
 ﻿// SPDX-FileCopyrightText: 2023 Open Salamander Authors
+// SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
+// | Date | Summary | Reason | Ticket | Model |
+// | 2026-11-26 | Dispatch the original-tab history action separately. | Keep clicking the path or pressing Enter on the current-panel route. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Retain history favorite overlays until the popup closes. | Share the existing lifetime for dynamic menu icons. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Retain colors for the lifetime of the history popup. | Release dynamic icon handles when Alt+F12 closes. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Use the panel toolbar image lists in the working directory popup. | Draw history status icons at the panel DPI. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-25 | Keep protected panel status beside generated-report filtering. | Size scans stay scoped, and report candidates use the originating associations. | https://github.com/KRtkovo-eu-AI/salamander/pull/843 | Grok 4.7 |
+// | 2026-11-20 | Filter generated-report candidates using the originating plug-in associations. | Preserve UnISO report navigation from its source list. | | gpt-6.2-sol |
+// | 2026-11-15 | Deliver folder access indicators to the owning panel. | Reject obsolete results before requesting a repaint. | #731 | GPT-6 |
+// | 2026-11-15 | Explain partial directory selection totals. | Distinguish lower bounds from unknown sizes. | #731 | GPT-6 |
+// | 2026-11-15 | Escape the partial-size prefix in status text. | Preserve highlighted number formatting for lower bounds. | #731 | GPT-6 |
+// | 2026-11-15 | Explain denied size scans and total partial selections. | Report administrator denials and preserve lower-bound sums. | #731 | GPT-6 |
+// | 2026-11-10 | Return the result of preparing Find editor elevation. | Release the caller before any consent dialog. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Dispatch Find F4 with its result context. | Use its owner and full name in the common editor path. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Pass the original Find context to the viewer. | Preserve the selected file attributes and dialog owner. | #731 | GPT-6.1 Sol |
+// | 2026-11-10 | Forward the selected Find file identity. | Use the originating dialog as the UAC owner. | #731 | GPT-6.1 Sol |
 
 #include "precomp.h"
 #include "viewerpath.h"
 
 #include "common/winlibdpi.h"
+
+#include <algorithm>
 
 #include "cfgdlg.h"
 #include "menu.h"
@@ -91,6 +109,21 @@ enum
 {
     TREEVIEW_SPLITTER_WIDTH = 4
 };
+
+// A partial disk-directory size contributes a lower bound; an unmeasured item keeps the total unknown.
+static void AccumulateSelectedSize(CQuadWord& total, BOOL& display, bool& partialTotal,
+                                   const CFileData& item, BOOL isDir, BOOL isDisk,
+                                   BOOL sizeValid, BOOL pluginSizeValid, const CQuadWord& pluginSize)
+{
+    const bool partial = isDisk && isDir && !item.SizeValid && item.PluginData == DiskDirectoryPartialSizeMarker;
+    if (pluginSizeValid || (sizeValid && (!isDir || item.SizeValid || partial)))
+    {
+        total += pluginSizeValid ? pluginSize : item.Size;
+        partialTotal |= partial && !pluginSizeValid;
+    }
+    else
+        display = FALSE;
+}
 
 //****************************************************************************
 //
@@ -807,6 +840,18 @@ CFilesWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
         return 0;
     }
 
+    case uacFolderProbeContinueMessage:
+    {
+        UacFolderProbeContinue(wParam);
+        return 0;
+    }
+
+    case uacFolderProbeMessage:
+    {
+        UacFolderProbeReady(wParam, lParam);
+        return 0;
+    }
+
     case WM_USER_REFRESHINDEX:
     case WM_USER_REFRESHINDEX2:
     {
@@ -960,13 +1005,14 @@ CFilesWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
     {
         COpenViewerData* data = (COpenViewerData*)wParam;
         ViewFile(data->FileName, (BOOL)lParam, 0xFFFFFFFF, data->EnumFileNamesSourceUID,
-                 data->EnumFileNamesLastFileIndex);
+                 data->EnumFileNamesLastFileIndex, data);
         return 0;
     }
 
     case WM_USER_EDITFILE:
     {
-        EditFile((char*)wParam);
+        auto& result = *reinterpret_cast<COpenEditorData*>(wParam);
+        EditFile(result.FileName, 0xFFFFFFFF, &result);
         return 0;
     }
 
@@ -1033,6 +1079,7 @@ CFilesWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
         {
             CQuadWord selectedSize(0, 0);
             BOOL displaySize = (ValidFileData & (VALID_DATA_SIZE | VALID_DATA_PL_SIZE)) != 0;
+            bool partialSelectedSize = false;
             int totalCount = Dirs->Count + Files->Count;
             int files = 0;
             int dirs = 0;
@@ -1055,10 +1102,8 @@ CFilesWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
                     else
                         files++;
                     plSizeValid = testPlSize && PluginData.GetByteSize(f, isDir, &plSize);
-                    if (plSizeValid || sizeValid && (!isDir || f->SizeValid))
-                        selectedSize += plSizeValid ? plSize : f->Size;
-                    else
-                        displaySize = FALSE; // soubor nezname velikosti nebo adresar bez zname/vypocitane velikosti
+                    AccumulateSelectedSize(selectedSize, displaySize, partialSelectedSize, *f, isDir, Is(ptDisk),
+                                           sizeValid, plSizeValid, plSize);
                 }
             }
             if (files > 0 || dirs > 0)
@@ -1089,7 +1134,9 @@ CFilesWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
                     char text[200];
                     if (displaySize)
                     {
-                        ExpandPluralBytesFilesDirs(text, 200, selectedSize, files, dirs, TRUE);
+                        const int prefix = partialSelectedSize ? 4 : 0;
+                        if (prefix) memcpy(text, "\\>= ", prefix);
+                        ExpandPluralBytesFilesDirs(text + prefix, 200 - prefix, selectedSize, files, dirs, TRUE);
                         LookForSubTexts(text, varPlacements, &varPlacementsCount);
                     }
                     else
@@ -1198,6 +1245,7 @@ CFilesWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     case WM_DESTROY:
     {
+        StopUacFolderProbe(); // Disconnect notifications before the HWND can be reused.
         StopExplorerSortAsync(); // disconnect completion before this HWND can be reused
         //---  zruseni tohoto panelu z pole zdroju pro enumeraci souboru ve viewerech
         EnumFileNamesRemoveSourceUID(HWindow);
@@ -1287,11 +1335,26 @@ CFilesWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
                         index = 0;
                 }
 
+                // Report navigation requires the current full path to still be present.
+                if (!FileNamesEnumData.ReportPluginID.empty() && FileNamesEnumData.LastFileIndex != -1 && indexNotFound)
+                {
+                    SetEvent(FileNamesEnumDone);
+                    HANDLES(LeaveCriticalSection(&FileNamesEnumDataSect));
+                    return 0;
+                }
+
                 int wantedViewerType = 0;
                 BOOL onlyAssociatedExtensions = FALSE;
                 if (FileNamesEnumData.OnlyAssociatedExtensions) // preje si viewer filtrovani podle asociovanych pripon?
                 {
-                    if (FileNamesEnumData.Plugin != NULL) // viewer z pluginu
+                    if (!FileNamesEnumData.ReportPluginID.empty())
+                    {
+                        int pluginIndex = Plugins.FindByStableId(FileNamesEnumData.ReportPluginID.c_str());
+                        // An unavailable provider cannot match any file.
+                        wantedViewerType = pluginIndex != -1 ? -1 - pluginIndex : INT_MIN;
+                        onlyAssociatedExtensions = TRUE;
+                    }
+                    else if (FileNamesEnumData.Plugin != NULL) // viewer z pluginu
                     {
                         int pluginIndex = Plugins.GetIndex(FileNamesEnumData.Plugin);
                         if (pluginIndex != -1) // "always true"
@@ -1602,6 +1665,9 @@ void CFilesWindow::OpenDirHistory()
     CALL_STACK_MESSAGE1("CFilesWindow::OpenDirHistory()");
     if (!MainWindow->HasDirHistory(this))
         return;
+    CPathHistory* history = MainWindow->GetDirHistory(this, FALSE);
+    if (history == NULL)
+        return;
 
     BeginStopRefresh(); // cmuchal si da pohov
 
@@ -1621,14 +1687,24 @@ void CFilesWindow::OpenDirHistory()
         }
     }
 
-    CPathHistory* history = MainWindow->GetDirHistory(this, FALSE);
-    if (history == NULL)
-        return;
-
-    history->FillHistoryPopupMenu(&menu, 1, -1, FALSE);
+    menu.SetImageList(MainWindow->GetToolbarImageListForWindow(HWindow, FALSE));
+    menu.SetHotImageList(MainWindow->GetToolbarImageListForWindow(HWindow, TRUE));
+    menu.EnableSecondaryActions();
+    std::vector<HICON> popupIcons;
+    std::vector<CWorkingDirectoryOriginalTabAction> originalTabActions;
+    history->FillHistoryPopupMenu(&menu, 1, -1, FALSE, this, &popupIcons, &originalTabActions);
     DWORD cmd = menu.Track(MENU_TRACK_RETURNCMD | MENU_TRACK_VERTICAL, r.left, y, HWindow, exludeRect ? &r : NULL);
+    for (HICON icon : popupIcons)
+        DestroyIcon(icon);
     if (cmd != 0)
-        history->Execute(cmd, FALSE, this, TRUE, FALSE);
+    {
+        const auto originalTabAction = std::find_if(originalTabActions.begin(), originalTabActions.end(),
+                                                    [cmd](const auto& action) { return action.CommandId == cmd; });
+        if (originalTabAction != originalTabActions.end())
+            CPathHistory::ExecuteInOriginalTab(*originalTabAction->Destination);
+        else
+            history->Execute(cmd, FALSE, this, TRUE, FALSE);
+    }
 
     EndStopRefresh(); // ted uz zase cmuchal nastartuje
 }

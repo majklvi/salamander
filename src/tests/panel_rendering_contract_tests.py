@@ -2,6 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 # SPDX-License-Identifier: GPL-2.0-or-later
 # | Date | Summary | Reason | Ticket | Model |
+# | 2026-12-02 | Expect the WSL row inside Additional items. | The Change Drive page grew for the subsystem checkbox and the order list. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+# | 2026-12-02 | Require a disabled icon-overlay list to ignore hover. | The dimmed list was still lighting the row under the pointer. | | Grok 4.7 |
+# | 2026-12-02 | Require Tree View icons from GetFileIcon. | DPI refresh must not copy the process-wide shell image list. | https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+# | 2026-11-28 | Guard custom tabs and disabled icon-overlay painting. | Prevent a native tab frame from lingering and avoid compounding dim overlays during partial paints. | https://github.com/KRtkovo-eu-AI/salamander/issues/858, https://github.com/KRtkovo-eu-AI/salamander/issues/863 | openrouter/openai/gpt-6-luna-pro |
+# | 2026-11-26 | Guard custom tab rendering during a dark-mode refresh. | Catch a second dark-mode pass taking over the panel tabs at startup. | | GPT-6 |
 # | 2026-11-12 | Keep file panels visible during shell launches and listing replacement. | Guard shell-helper parenting and refresh paint suppression against regression. | | openai/gpt-6-luna-pro |
 # | 2026-11-09 | Track the compact Change Drive configuration layout. | Match the contract with the new ordering selector and reduced dialog height. | https://github.com/KRtkovo-eu-AI/salamander/issues/772 | openai/gpt-5.6-luna-pro |
 # | 2026-11-04 | Reject process-wide CLR Stop in the managed bridges. | Stopping the CLR prevents JSON Viewer from opening again in the same process. | | Grok 4.7 |
@@ -42,9 +47,11 @@ def main() -> int:
     fileswnd4 = (ROOT / "fileswn4.cpp").read_text(encoding="utf-8")
     fileswndb = (ROOT / "fileswnb.cpp").read_text(encoding="utf-8")
     dialogs5 = (ROOT / "dialogs5.cpp").read_text(encoding="utf-8")
+    dialogs6 = (ROOT / "dialogs6.cpp").read_text(encoding="utf-8")
     darkmodelib_controls = (ROOT / "third_party/darkmodelib/src/DmlibSubclassControl.cpp").read_text(encoding="utf-8")
     darkmodelib = (ROOT / "third_party/darkmodelib/src/Darkmodelib.cpp").read_text(encoding="utf-8")
     darkmode = (ROOT / "darkmode.cpp").read_text(encoding="utf-8")
+    darkmode_backend = (ROOT / "darkmode_backend_darkmodelib.cpp").read_text(encoding="utf-8")
     toolbar3 = (ROOT / "toolbar3.cpp").read_text(encoding="utf-8")
     icon_cache_header = (ROOT / "icncache.h").read_text(encoding="utf-8")
     icon_cache = (ROOT / "icncache.cpp").read_text(encoding="utf-8")
@@ -61,7 +68,7 @@ def main() -> int:
     salamdr1 = (ROOT / "salamdr1.cpp").read_text(encoding="utf-8")
     salamdr4 = (ROOT / "salamdr4.cpp").read_text(encoding="utf-8")
     samandarin = (ROOT / "plugins/samandarin/samandarin.cpp").read_text(encoding="utf-8")
-    managed_bridge = (ROOT / "plugins/samandarin/managed_bridge.cpp").read_text(encoding="utf-8")
+    native_updater = (ROOT / "plugins/samandarin/native_updater.cpp").read_text(encoding="utf-8")
 
     list_view_start = darkmodelib_controls.find(
         "LRESULT CALLBACK dmlib_subclass::ListViewSubclass("
@@ -179,6 +186,71 @@ def main() -> int:
     if "EnumChildWindows(hwnd, ApplyTreeCallback" in dark_mode_apply_tree:
         print("dark-mode control trees must not be recursively reapplied per descendant")
         return 1
+    same_theme_refresh = re.search(
+        r"if \(wasApplied && wasDark == dark\)\s*\{(.*?)\breturn;",
+        darkmode_backend,
+        re.DOTALL,
+    )
+    if same_theme_refresh is None or not re.search(
+        r"dmlib::setChildCtrlsSubclassAndTheme\(hwnd\);.*?RestoreCustomTabControls\(hwnd\);",
+        same_theme_refresh.group(1),
+        re.DOTALL,
+    ):
+        print("repeated dark-mode application must restore the custom tab renderer after subclassing")
+        return 1
+    restore_tab_start = darkmode_backend.find("static void RestoreCustomTabControl(HWND hwnd)")
+    restore_tab_end = darkmode_backend.find("\nstatic BOOL CALLBACK RestoreCustomTabControlProc", restore_tab_start)
+    if restore_tab_start == -1 or restore_tab_end == -1:
+        print("custom tab renderer restoration must remain available")
+        return 1
+    restore_tab = darkmode_backend[restore_tab_start:restore_tab_end]
+    remove_tab_renderer = restore_tab.find("dmlib::removeTabCtrlSubclass(hwnd);")
+    remove_overflow_renderer = restore_tab.find("dmlib::removeTabCtrlUpDownSubclass(hwnd);")
+    invalidate_custom_tab = restore_tab.find("InvalidateRect(hwnd, NULL, TRUE);")
+    if not (0 <= remove_tab_renderer < remove_overflow_renderer < invalidate_custom_tab):
+        print("restoring a custom tab must invalidate native pixels after removing the dark-mode painter")
+        return 1
+
+    icon_overlay_draw = re.search(
+        r"static void DrawIconOverlaysDisabledOverlay\(.*?^}",
+        dialogs6,
+        re.DOTALL | re.MULTILINE,
+    )
+    icon_overlay_subclass = re.search(
+        r"static LRESULT CALLBACK IconOverlaysDisabledOverlaySubclass\(.*?^}",
+        dialogs6,
+        re.DOTALL | re.MULTILINE,
+    )
+    if icon_overlay_draw is None or icon_overlay_subclass is None:
+        print("disabled icon-overlay painting must remain available")
+        return 1
+    overlay_draw_source = icon_overlay_draw.group(0)
+    overlay_subclass_source = icon_overlay_subclass.group(0)
+    update_region_read = overlay_subclass_source.find("GetUpdateRgn(hwnd, updateRegion, FALSE)")
+    default_paint = overlay_subclass_source.find("DefSubclassProc(hwnd, msg, wParam, lParam)")
+    overlay_paint = overlay_subclass_source.find(
+        "DrawIconOverlaysDisabledOverlay(hwnd, listView, hdc, updateRegion)"
+    )
+    if (
+        "ExtSelectClipRgn(targetDC, clipRegion, RGN_AND)" not in overlay_draw_source
+        or update_region_read < 0
+        or default_paint < 0
+        or overlay_paint < 0
+        or not update_region_read < default_paint < overlay_paint
+        or "DrawIconOverlaysDisabledOverlay(hwnd, listView, reinterpret_cast<HDC>(wParam), NULL)" not in overlay_subclass_source
+    ):
+        print("disabled icon-overlay blending must respect the current paint/print clip")
+        return 1
+    hot_item_clear = overlay_subclass_source.find("ListView_SetHotItem(listView, -1)")
+    if (
+        "WM_MOUSEMOVE" not in overlay_subclass_source
+        or hot_item_clear < 0
+        or not hot_item_clear < default_paint
+        or "LVN_HOTTRACK" not in dialogs6
+        or "uItemState &= ~CDIS_HOT" not in dialogs6
+    ):
+        print("disabled icon-overlay list must not highlight a row under the pointer")
+        return 1
     if "ScrollFixSubclass" in toolbar3 or "kScrollFixSubclassId" in toolbar3:
         print("Customize toolbar must not use a synchronous scroll repaint workaround")
         return 1
@@ -270,17 +342,15 @@ def main() -> int:
     )
     if (
         connect is None
-        or "ManagedBridge_BeginInitialize(parent)" not in connect.group(0)
-        or "ManagedBridge_EnsureInitialized(parent)" not in connect.group(0)
-        or "CreateThread(nullptr, 0, InitializeRuntimeThread" not in managed_bridge
-        or managed_bridge.count("WaitForBackgroundInitialization();") < 2
-        or "ResetRuntimeLocked();" not in managed_bridge
+        or "NativeUpdater_Initialize(parent)" not in connect.group(0)
+        or "CreateThread(nullptr, 0, WorkerThreadProc" not in native_updater
+        or "WaitForSamandarinWorker" not in native_updater
+        or "NativeUpdater_Shutdown(2000)" not in samandarin
     ):
-        print("Samandarin CLR prewarm must not block startup and must join before shutdown")
+        print("Samandarin native updater worker must stay off the UI thread and join before shutdown")
         return 1
     clr_bridge_paths = (
         ROOT / "plugins/jsonviewer/managed_bridge.cpp",
-        ROOT / "plugins/samandarin/managed_bridge.cpp",
         ROOT / "plugins/hypervm/managed_bridge.cpp",
         ROOT / "plugins/csdemo/managed_bridge.cpp",
     )
@@ -575,17 +645,22 @@ def main() -> int:
         fileswnd2,
         re.DOTALL | re.MULTILINE,
     )
+    tree_icons = re.search(
+        r"static int AddTreeViewFileIcon\(.*?void RebuildTreeViewFileIcons\(HWND hTreeView\)\n\{.*?\n\}",
+        fileswnd,
+        re.DOTALL,
+    )
     if (
         tree_dpi_refresh is None
         or "ImageList_GetImageCount(systemImageList)" in tree_dpi_refresh.group(0)
-        or "RefreshTreeViewImageList(HTreeView, systemImageList);"
-        not in tree_dpi_refresh.group(0)
-        or "ImageList_SetImageCount(targetImageList, imageIndex + 1)" not in fileswnd
-        or "ImageList_GetImageCount(targetImageList) > imageIndex" in fileswnd
-        or "leaves those slots rendered\n    // as black squares" not in fileswnd
-        or "Copy only the shell" not in fileswnd
+        or "SHGetFileInfo" in tree_dpi_refresh.group(0)
+        or "RebuildTreeViewFileIcons(HTreeView);" not in tree_dpi_refresh.group(0)
+        or tree_icons is None
+        or "GetFileIcon(" not in tree_icons.group(0)
+        or "ImageList_AddIcon(images, icon)" not in tree_icons.group(0)
+        or "SHGFI_SYSICONINDEX" in tree_icons.group(0)
     ):
-        print("Tree View DPI images must be copied lazily instead of freezing first reveal")
+        print("Tree View icons must be resolved with GetFileIcon into a private image list")
         return 1
     if (
         "PopulateTreeViewItem(hCurrent, FALSE, TRUE, sourcePath);" not in fileswnd
@@ -648,14 +723,17 @@ def main() -> int:
         not re.search(r'IDC_CHD_SHOWMOUNTFOLDERS,\s*\n\s*"Button".*?,9,97,175,12', lang_rc)
         or
         additional_items is None
-        or 'IDC_STATIC_9,1,164,294,65' not in additional_items.group(0)
+        or 'IDC_STATIC_9,1,164,294,82' not in additional_items.group(0)
         or not re.search(r'IDC_CHD_SHOWMYDOC.*?,9,176,55,12', additional_items.group(0))
         or not re.search(r'IDC_CHD_SHOWNET.*?,103,176,44,12', additional_items.group(0))
         or not re.search(r'IDC_CHD_SHOWCLOUDSTORAGE,.*?,197,176,89,12', additional_items.group(0), re.DOTALL)
         or not re.search(r'IDC_CHD_SHOWANOTHER,.*?,9,215,161,12', additional_items.group(0), re.DOTALL)
-        or 'IDC_STATIC_6,1,252,91,8' not in additional_items.group(0)
+        or not re.search(r'IDC_CHD_SHOWWSLDRIVEBAR,.*?,9,228,270,12', additional_items.group(0), re.DOTALL)
+        or 'IDC_CHD_BLOCKORDER,"SysListView32"' not in additional_items.group(0)
+        or '1,264,294,40' not in additional_items.group(0)
+        or 'IDC_STATIC_6,1,306,91,8' not in additional_items.group(0)
     ):
-        print("Change Drive Additional items must use the compact four-row layout")
+        print("Change Drive Additional items must keep the four item rows, the WSL row, and the order list")
         return 1
     if (
         'L"Darkmodelib.Button.UseGroupboxCaptionStyle"' not in dialogs5
@@ -1050,6 +1128,21 @@ def main() -> int:
         or "ExtractIcons(item->IconOverlayFile" not in (ROOT / "shiconov.cpp").read_text(encoding="utf-8")
     ):
         print("panel overlays must be lazily cached and drawn from exact panel pixel sizes")
+        return 1
+    uac_start = fileswnd4.find("void CFilesWindow::DrawIcon(")
+    uac_end = fileswnd4.find("// FillIntersectionRegion", uac_start)
+    uac_icon = fileswnd4[uac_start:uac_end] if uac_start >= 0 and uac_end > uac_start else ""
+    if (
+        "SHGetStockIconInfo(SIID_SHIELD" not in fileswnd4
+        or "HasUacDeniedItem(f)" not in uac_icon
+        or "if (!isItemUpDir && !(drawFlags & (DRAWFLAG_MASK | DRAWFLAG_DRAGDROP))" not in uac_icon
+        or "DRAWFLAG_MASK | DRAWFLAG_DRAGDROP" not in uac_icon
+        or "GetPanelOverlay(GetFolderUacShield(), badgePixels)" not in uac_icon
+        or "overlayRect->right" not in uac_icon
+        or "overlayRect->bottom" not in uac_icon
+        or uac_icon.rfind("DrawIconEx(hDC, right - badgePixels") < uac_icon.rfind("StateImageList_Draw(")
+    ):
+        print("protected item shields must preserve panel overlays and drag mask consistency")
         return 1
     if (
         "int iconSize = GetIconSizeForDPI(ICONSIZE_16, iconDPI);" not in plugins2

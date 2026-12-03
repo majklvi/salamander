@@ -1,9 +1,27 @@
 // SPDX-FileCopyrightText: 2023 Open Salamander Authors
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
+// | 2026-12-03 | Update a plugin file-system listing in place. | Same-path refresh keeps rows whose keys remain and adds or removes only the difference. | | Grok 4.7 |
+// | 2026-12-02 | Open the Tree View node menu for path operations. | A right-click uses the selected node instead of the panel selection. | https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+// | 2026-12-02 | Rebuild Tree View icons after a DPI change. | A new image list is filled with GetFileIcon instead of shell indexes. | https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+// | 2026-11-28 | Enforce project-root navigation checks for disks, archives, and plugin filesystems. | Resolve destinations before transitions and keep path recovery inside restricted workspaces. | https://github.com/KRtkovo-eu-AI/salamander/issues/853 | openai/gpt-6-luna-pro |
+// | 2026-11-27 | Probe unclassified ZIPs before shell execution. | Open supported ZIP contents in the panel on Enter or double-click even when the archive extension is missing from the runtime table. | https://github.com/KRtkovo-eu-AI/salamander/issues/873 | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-15 | Stream protected ZIP viewer entries to an ephemeral read handle. | Remove the whole-entry memory limit while keeping ZIP validation. | #731 | GPT-6 |
+// | 2026-11-11 | Prepare a new protected listing before leaving the current panel. | Preserve the previous session when access to a different root is cancelled or fails. | #731 | GPT-6.1 Terra |
+// | 2026-11-08 | Collect one decoded entry for the caller. | Keep partial or invalid output out of viewer and file publication. | | GPT-6.1 Sol (Codex) |
+// | 2026-11-08 | Read ZIP entries through the existing authorization. | Use the same bounded broker batch as the panel listing. | | GPT-6.1 Sol (Codex) |
+// | 2026-11-08 | Reuse one protected ZIP authorization for explicit refresh. | Release the broker session when the archive panel closes. | | GPT-6.1 Sol (Codex) |
+// | 2026-11-08 | Publish a complete protected listing in the standard archive panel. | Refresh explicitly and preserve the existing tree on failure. | | GPT-6.1 Sol (Codex) |
+// | 2026-11-08 | Offer a protected ZIP listing after ordinary read denial. | Reuse the internal viewer for read-only output. | | GPT-6.1 Sol (Codex) |
+// | 2026-11-07 | Route disk navigation and refresh through the approved listing session. | Reuse consent inside the root and release it on exit. | | GPT-6.1 Sol (Codex) |
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-02 | Name shared UAC operations by their current role. | Avoid historical pilot terminology without changing behavior. | | GPT-6 |
+// | 2026-11-15 | Page large protected panel listings. | Reuse the approved session without truncating large directories. | #731 | GPT-6 |
+// | 2026-11-15 | Start folder indicators after publishing the disk listing. | Bind background checks to the final listing generation. | #731 | GPT-6 |
+// | 2026-11-15 | Clarify protected panel lifetime. | Document commit, cleanup and ZIP read fallback. | #731 | GPT-6 |
+// | 2026-11-15 | Explain protected panel and ZIP listing boundaries. | Clarify session ownership and privileged read failures. | #731 | GPT-6 |
+// | 2026-11-15 | Explain administrator listing denial. | Distinguish denied elevated access from launch errors and cancellation. | #731 | GPT-6 |
 // | 2026-11-12 | Keep the file panel visible during shell launch. | Parent the transparent shell helper beside the owner-drawn list instead of over it. | | openai/gpt-6-luna-pro |
-// CommentsTranslationProject: TRANSLATED
 
 #include "precomp.h"
 #include "branch_view.h"
@@ -20,8 +38,10 @@
 #include "execute.h"
 #include "plugins.h"
 #include "fileswnd.h"
+#include "pathops.h"
 #include "filesbox.h"
 #include "common/widepath.h"
+#include "common/zipread.h"
 #include "dialogs.h"
 #include "stswnd.h"
 #include "snooper.h"
@@ -218,6 +238,11 @@ static LRESULT CALLBACK TreeViewSubclassProc(HWND hwnd, UINT message, WPARAM wPa
             RedrawWindow(parent, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         return result;
     }
+
+    case WM_CONTEXTMENU:
+        if (SalShowTreeViewContextMenu(hwnd, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)))
+            return 0;
+        break;
 
     case WM_NCDESTROY:
         RemoveWindowSubclass(hwnd, TreeViewSubclassProc, subclassId);
@@ -933,12 +958,35 @@ static void ShowBranchLaunchFailure(HWND owner, const std::wstring& source, HRES
     }
 }
 
+static bool IsZipArchiveFileName(const char* fileName)
+{
+    if (fileName == NULL)
+        return false;
+    const char* baseName = strrchr(fileName, '\\');
+    baseName = baseName != NULL ? baseName + 1 : fileName;
+    const char* extension = strrchr(baseName, '.');
+    return extension != NULL && _stricmp(extension, ".zip") == 0;
+}
+
 void CFilesWindow::Execute(int index)
 {
     CALL_STACK_MESSAGE2("CFilesWindow::Execute(%d)", index);
     MainWindow->CancelPanelsUI(); // cancel QuickSearch and QuickEdit
     if (index < 0 || index >= Dirs->Count + Files->Count)
         return;
+
+    // Normal open uses the extension table for archive dispatch. If a ZIP row
+    // is missing there, probe its contents like Ctrl+PgDown before falling back
+    // to the Windows association. Keep other container-like document types on
+    // their configured shell associations.
+    if (Is(ptDisk) && index >= Dirs->Count)
+    {
+        CFileData* file = &Files->At(index - Dirs->Count);
+        if (IsZipArchiveFileName(file->Name) &&
+            PackerFormatConfig.PackIsArchive(file->Name) == 0 &&
+            TryEnterFileAsArchive(index, TRUE))
+            return;
+    }
 
     char path[32768];
     char fullName[32768 + 10];
@@ -1170,7 +1218,8 @@ void CFilesWindow::Execute(int index)
                     }
                 }
                 BOOL noChange;
-                if (ChangePathToArchive(fullName, "", -1, NULL, FALSE, &noChange)) // entering the archive successfully
+                if (ChangePathToArchive(fullName, "", -1, NULL, FALSE, &noChange, TRUE, NULL,
+                                        FALSE, FALSE, FALSE, NULL, !linkIsFile)) // entering the archive successfully
                 {
                     if (linkIsFile)
                         TopIndexMem.Clear(); // long jump
@@ -1268,7 +1317,7 @@ void CFilesWindow::Execute(int index)
                 // Vista: we handle unlistable junction points: change path to junction point target
                 char junctTgtPath[MAX_PATH];
                 int repPointType;
-                if (GetPathDriveType() == DRIVE_FIXED && (dir->Attr & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                if (!ProtectedListing && GetPathDriveType() == DRIVE_FIXED && (dir->Attr & FILE_ATTRIBUTE_REPARSE_POINT) &&
                     GetReparsePointDestination(fullName, junctTgtPath, MAX_PATH, &repPointType, TRUE) &&
                     repPointType == 2 /* JUNCTION POINT */ &&
                     SalPathAppend(fullName, "*", MAX_PATH + 10))
@@ -2495,35 +2544,20 @@ void CFilesWindow::RefreshTreeViewDPI()
 {
     if (HTreeView != NULL)
     {
-        // Shell's shared small system image list can keep the primary/high-DPI
-        // pixel size even when this window moves back to a 96-DPI monitor.
-        // Preserve its indices in a list owned by this panel at the exact
-        // per-window size.  The shell list may contain thousands of entries;
-        // copying all of them here used to freeze the UI on the first reveal
-        // of a collapsed auto-hide tree.  Only indices referenced by existing
-        // and newly inserted tree items are copied.
+        // The panel owns a DPI-sized image list.  Do not attach or copy the
+        // process-wide shell list: it can contain thousands of entries and
+        // its indexes are not the indexes stored on tree items.  Existing
+        // nodes are resolved again with GetFileIcon into the new list.
         TreeView_SetImageList(HTreeView, NULL, TVSIL_NORMAL);
-        SHFILEINFO sfi;
-        memset(&sfi, 0, sizeof(sfi));
-        HIMAGELIST systemImageList = (HIMAGELIST)SHGetFileInfo(
-            "C:\\", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi),
-            SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-        HIMAGELIST newImageList = NULL;
-        if (systemImageList != NULL)
-        {
-            int iconSize = GetIconSize(ICONSIZE_16);
-            newImageList = ImageList_Create(iconSize, iconSize, ILC_COLOR32 | ILC_MASK,
-                                            1, 16);
-            if (newImageList != NULL)
-                ImageList_SetBkColor(newImageList, CLR_NONE);
-        }
+        int iconSize = GetIconSize(ICONSIZE_16);
+        HIMAGELIST newImageList = ImageList_Create(iconSize, iconSize, ILC_COLOR32 | ILC_MASK,
+                                                   1, 16);
         if (newImageList != NULL)
         {
+            ImageList_SetBkColor(newImageList, CLR_NONE);
             TreeView_SetImageList(HTreeView, newImageList, TVSIL_NORMAL);
-            RefreshTreeViewImageList(HTreeView, systemImageList);
+            RebuildTreeViewFileIcons(HTreeView);
         }
-        else if (systemImageList != NULL)
-            TreeView_SetImageList(HTreeView, systemImageList, TVSIL_NORMAL);
         if (HTreeDPIImageList != NULL)
             ImageList_Destroy(HTreeDPIImageList);
         HTreeDPIImageList = newImageList;
@@ -2651,6 +2685,13 @@ void CFilesWindow::UpdateTreeView(BOOL active)
 void CFilesWindow::CloseCurrentPath(HWND parent, BOOL cancel, BOOL detachFS, BOOL newPathIsTheSame,
                                     BOOL isRefresh, BOOL canChangeSourceUID)
 {
+    // Close the approved listing when leaving its path, except for a cancelled
+    // change or a transition explicitly retaining the same session.
+    if (!cancel && !KeepProtectedListing)
+    {
+        ProtectedListing.reset();
+        ProtectedListingEntries.clear();
+    }
     if (!cancel && (!newPathIsTheSame || !isRefresh)) LeaveBranchView();
     CALL_STACK_MESSAGE6("CFilesWindow::CloseCurrentPath(, %d, %d, %d, %d, %d)",
                         cancel, detachFS, newPathIsTheSame, isRefresh, canChangeSourceUID);
@@ -2719,6 +2760,8 @@ void CFilesWindow::CloseCurrentPath(HWND parent, BOOL cancel, BOOL detachFS, BOO
                 SetArchiveDir(NULL);
                 SetPluginIface(NULL);
                 // a couple more resets for better clarity
+                ProtectedZipSession.reset();
+                ProtectedZip = false;
                 SetZIPArchive("");
                 SetZIPPath("");
 
@@ -2956,14 +2999,20 @@ BOOL CFilesWindow::ChangePathToDiskW(HWND parent, const wchar_t* path, int sugge
                             refreshListBox, canForce, isRefresh, failReason, shorterPathWarning, tryCloseReason);
 }
 
+// Only an authenticated broker refusal may be described as denial after elevation.
+static void ShowProtectedListingError(HWND parent, DWORD error, bool deniedAsAdmin)
+{
+    std::string message = GetErrorText(error);
+    if (error == ERROR_ACCESS_DENIED && deniedAsAdmin)
+        message += "\n\n" + std::string(LoadStr(IDS_UAC_LIST_ADMIN_DENIED));
+    SalMessageBox(parent, message.c_str(), LoadStr(IDS_ERRORCHANGINGDIR), MB_OK | MB_ICONEXCLAMATION);
+}
+
 BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggestedTopIndex,
                                     const char* suggestedFocusName, BOOL* noChange,
                                     BOOL refreshListBox, BOOL canForce, BOOL isRefresh, int* failReason,
                                     BOOL shorterPathWarning, int tryCloseReason)
 {
-    if (!isRefresh && !ConfirmUnlockTabForPathChange())
-        return FALSE;
-
     CALL_STACK_MESSAGE9("CFilesWindow::ChangePathToDisk(, %s, %d, %s, , %d, %d, %d, , %d, %d)", path,
                         suggestedTopIndex, suggestedFocusName, refreshListBox, canForce, isRefresh,
                         shorterPathWarning, tryCloseReason);
@@ -2989,14 +3038,9 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
         suggestedFocusName = backup2;
     }
 
-    // restore panel state info (top-index + focused-name) before potentially closing this path
-    RefreshPathHistoryData();
-
     if (noChange != NULL)
         *noChange = TRUE;
 
-    if (!isRefresh)
-        MainWindow->CancelPanelsUI(); // cancel QuickSearch and QuickEdit
     // restore DefaultDir
     MainWindow->UpdateDefaultDir(TRUE);
 
@@ -3014,6 +3058,32 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
     }
     path = backup;
 
+    const std::wstring resolvedPathW = SalMultiByteToWidePath(
+        path, IsValidPathUtf8Text(path) ? CP_UTF8 : CP_ACP);
+    if (resolvedPathW.empty())
+    {
+        if (failReason != NULL)
+            *failReason = CHPPFR_INVALIDPATH;
+        return FALSE;
+    }
+    if (isRefresh && IsProjectWorkspaceRestricted() && !IsProjectWorkspacePath(resolvedPathW.c_str()))
+    {
+        if (failReason != NULL)
+            *failReason = CHPPFR_INVALIDPATH;
+        return FALSE; // an automatic refresh must not follow a reparse point outside the fixed root
+    }
+    if (!isRefresh && !ConfirmUnlockTabForPathChange(resolvedPathW.c_str(), TRUE))
+        return FALSE;
+
+    const bool restrictFallbackToWorkspace = HasProjectWorkspace() &&
+        (IsProjectWorkspaceRestricted() || IsProjectWorkspaceRootPath(resolvedPathW.c_str()));
+
+    // Do not change the saved current-path history when the user declines the destination.
+    RefreshPathHistoryData();
+
+    if (!isRefresh)
+        MainWindow->CancelPanelsUI(); // cancel QuickSearch and QuickEdit after confirmation
+
     // start the waiting cursor
     BOOL setWait = (GetCursor() != LoadCursor(NULL, IDC_WAIT)); // is it already waiting?
     HCURSOR oldCur;
@@ -3027,7 +3097,8 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
     BOOL openIfPathIsInaccessibleGoToCfg = FALSE;
     char ifPathIsInaccessibleGoTo[SAL_MAX_PATH];
     GetIfPathIsInaccessibleGoTo(ifPathIsInaccessibleGoTo);
-    if ((ifPathIsInaccessibleGoTo[0] == '\\' && ifPathIsInaccessibleGoTo[1] == '\\' ||
+    if (!restrictFallbackToWorkspace &&
+        (ifPathIsInaccessibleGoTo[0] == '\\' && ifPathIsInaccessibleGoTo[1] == '\\' ||
          ifPathIsInaccessibleGoTo[0] != 0 && ifPathIsInaccessibleGoTo[1] == ':') &&
         !IsTheSamePath(path, ifPathIsInaccessibleGoTo))
     {
@@ -3048,7 +3119,117 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
 
         DWORD err, lastErr;
         BOOL pathInvalid, cut;
-        SalCheckAndRestorePathWithCut(parent, changedPath, tryNet, err, lastErr, pathInvalid, cut, FALSE);
+        bool protectedPath = false;
+        std::unique_ptr<Uac::ListingSession> newProtectedListing;
+        std::vector<WIN32_FIND_DATAW> newProtectedEntries;
+        const std::wstring requestedWide = SalMultiByteToWidePath(changedPath, IsValidPathUtf8Text(changedPath) ? CP_UTF8 : CP_ACP);
+        // Reuse the panel session only within its approved root.
+        if (ProtectedListing && ProtectedListing->Contains(requestedWide))
+        {
+            const DWORD listError = ProtectedListing->ListPanel(requestedWide, newProtectedEntries);
+            if (listError == ERROR_SUCCESS)
+            {
+                protectedPath = true;
+            }
+            else if (!isRefresh && ProtectedListing->IsOpen())
+            {
+                CloseCurrentPath(parent, TRUE, detachFS, FALSE, isRefresh, FALSE);
+                EndStopRefresh();
+                if (setWait)
+                    SetCursor(oldCur);
+                if (failReason != NULL)
+                    *failReason = CHPPFR_INVALIDPATH;
+                ShowProtectedListingError(parent, listError, true);
+                return FALSE;
+            }
+        }
+        // A different root needs a new consent. Keep the old session and its
+        // entries until the new session has listed successfully and the path
+        // change is committed; a cancelled request must leave the panel intact.
+        if (!protectedPath && !isRefresh && !closeCalled && (Is(ptDisk) || Is(ptZIPArchive)) &&
+            requestedWide.size() > 3 && requestedWide[1] == L':' &&
+            GetDriveTypeW(requestedWide.substr(0, 3).c_str()) == DRIVE_FIXED)
+        {
+            const std::wstring exact = SalPathAddExtendedPrefixW(requestedWide.c_str());
+            HANDLE probe = CreateFileW(exact.c_str(), FILE_LIST_DIRECTORY,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (probe != INVALID_HANDLE_VALUE)
+                CloseHandle(probe);
+            else if (GetLastError() == ERROR_ACCESS_DENIED)
+            {
+                auto session = std::make_unique<Uac::ListingSession>();
+                if (session->Prepare(requestedWide))
+                {
+                    const std::string message = std::string(LoadStr(IDS_UAC_LIST_CONFIRM)) + "\n\n" +
+                                                SalWideToMultiBytePath(requestedWide.c_str(), CP_UTF8);
+                    const std::string alias = std::to_string(IDOK) + "\t" + LoadStr(IDS_AS_ADMIN_TITLE);
+                    MSGBOXEX_PARAMS consent{};
+                    consent.HParent = parent;
+                    consent.Text = message.c_str();
+                    consent.Caption = LoadStr(IDS_ERRORCHANGINGDIR);
+                    consent.Flags = MSGBOXEX_OKCANCEL | MSGBOXEX_ICONQUESTION | MSGBOXEX_SHIELDONDEFBTN;
+                    consent.AliasBtnNames = alias.c_str();
+                    DWORD listingError = ERROR_CANCELLED;
+                    bool listedAsAdmin = false;
+                    if (SalMessageBoxEx(&consent) == IDOK)
+                    {
+                        listingError = session->Start(parent, nullptr, &listedAsAdmin);
+                        if (!listingError)
+                        {
+                            listingError = session->ListPanel(requestedWide, newProtectedEntries);
+                            listedAsAdmin = session->IsOpen();
+                        }
+                    }
+                    if (listingError)
+                    {
+                        CloseCurrentPath(parent, TRUE, detachFS, FALSE, isRefresh, FALSE);
+                        EndStopRefresh();
+                        if (setWait)
+                            SetCursor(oldCur);
+                        if (failReason != NULL)
+                            *failReason = CHPPFR_INVALIDPATH;
+                        if (listingError != ERROR_CANCELLED)
+                            ShowProtectedListingError(parent, listingError, listedAsAdmin);
+                        return FALSE;
+                    }
+                    newProtectedListing = std::move(session);
+                    protectedPath = true;
+                }
+                else if (ProtectedListing || IsBranchView() || Is(ptZIPArchive))
+                {
+                    // Do not shorten an unverifiable destination into a different
+                    // path and discard the existing protected or archive view.
+                    CloseCurrentPath(parent, TRUE, detachFS, FALSE, isRefresh, FALSE);
+                    EndStopRefresh();
+                    if (setWait)
+                        SetCursor(oldCur);
+                    if (failReason != NULL)
+                        *failReason = CHPPFR_INVALIDPATH;
+                    SalMessageBox(parent, GetErrorText(ERROR_ACCESS_DENIED), LoadStr(IDS_ERRORCHANGINGDIR),
+                                  MB_OK | MB_ICONEXCLAMATION);
+                    return FALSE;
+                }
+            }
+        }
+        if (protectedPath)
+        {
+            err = lastErr = ERROR_SUCCESS;
+            pathInvalid = cut = FALSE;
+        }
+        else
+            SalCheckAndRestorePathWithCut(parent, changedPath, tryNet, err, lastErr, pathInvalid, cut, FALSE);
+        if (restrictFallbackToWorkspace && !pathInvalid && err == ERROR_SUCCESS)
+        {
+            const std::wstring recoveredPathW = SalMultiByteToWidePath(
+                changedPath, IsValidPathUtf8Text(changedPath) ? CP_UTF8 : CP_ACP);
+            if (recoveredPathW.empty() || !IsProjectWorkspacePath(recoveredPathW.c_str()))
+            {
+                pathInvalid = TRUE;
+                cut = FALSE;
+                err = lastErr = ERROR_PATH_NOT_FOUND;
+            }
+        }
         if (cut)
         { // invalidate proposed listbox settings (we'll list a different path)
             suggestedTopIndex = -1;
@@ -3096,7 +3277,15 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
                     MainWindow->CanAddToDirHistory = FALSE;
                 }
 
+                // Publish the prepared entries only after the old path closes;
+                // retain its session when navigating within the approved root.
+                KeepProtectedListing = protectedPath && !newProtectedListing;
                 CloseCurrentPath(parent, FALSE, detachFS, samePath, isRefresh, !samePath); // success, we switch to the new path
+                KeepProtectedListing = false;
+                if (newProtectedListing)
+                    ProtectedListing = std::move(newProtectedListing);
+                if (protectedPath)
+                    ProtectedListingEntries = std::move(newProtectedEntries);
 
                 if (samePath)
                 {
@@ -3128,7 +3317,7 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
             // Refresh tree view AFTER file list loads so the file list appears immediately
             // and the tree view update (which may do disk I/O) doesn't block the UI.
             RefreshHostedTreeViews();
-            if (isRefresh && !cannotList && GetMonitorChanges() && !AutomaticRefresh)
+            if (isRefresh && !protectedPath && !cannotList && GetMonitorChanges() && !AutomaticRefresh)
             {                                                                                                                // auto-refresh failure; we verify whether the directory displayed in the panel is being deleted (happened to me while deleting through the network from another machine) ... If ignored, the panel will never refresh (because auto-refresh is broken)
                 Sleep(400);                                                                                                  // we take a break, so the deletion can proceed (so the directory becomes deleted enough to become unlistable)
                                                                                                                              //        TRACE_I("Calling CommonRefresh again... (unable to receive change notifications, first listing was OK, but maybe current directory is being deleted)");
@@ -3136,11 +3325,29 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
             }
             if (cannotList)
             { // the selected path can't be listed ("access denied" or low_memory) or it was alreadydeleted
+                // A failed panel refresh must not leave a stale session marked active.
+                if (protectedPath)
+                {
+                    ProtectedListing.reset();
+                    ProtectedListingEntries.clear();
+                }
 
             FIXED_DRIVE:
 
                 BOOL change = FALSE;
-                if (fixedDrive || !CutDirectory(changedPath)) // we attempt to shorten the path
+                if (restrictFallbackToWorkspace)
+                {
+                    std::wstring fallbackPathW = SalMultiByteToWidePath(
+                        changedPath, IsValidPathUtf8Text(changedPath) ? CP_UTF8 : CP_ACP);
+                    if (!fixedDrive && !fallbackPathW.empty() && IsProjectWorkspacePath(fallbackPathW.c_str()) &&
+                        CutDirectory(changedPath))
+                    {
+                        fallbackPathW = SalMultiByteToWidePath(
+                            changedPath, IsValidPathUtf8Text(changedPath) ? CP_UTF8 : CP_ACP);
+                        change = !fallbackPathW.empty() && IsProjectWorkspacePath(fallbackPathW.c_str());
+                    }
+                }
+                else if (fixedDrive || !CutDirectory(changedPath)) // we attempt to shorten the path
                 {
                     if (canTryUserRescuePath) // first we try the "rescue path" user wished for
                     {
@@ -3215,6 +3422,7 @@ BOOL CFilesWindow::ChangePathToDisk(HWND parent, const char* path, int suggested
             {
                 // we just received a new listing; if there are any reported panel changes, we cancel them
                 InvalidateChangesInPanelWeHaveNewListing();
+                StartUacFolderProbe(); // Bind the check to the finally published disk listing.
 
                 if (lastErr != ERROR_SUCCESS && (!isRefresh || openIfPathIsInaccessibleGoToCfg) && shorterPathWarning &&
                     (!SuppressChangeDirHistoryErr ||
@@ -3335,15 +3543,243 @@ static HANDLE OpenArchiveFileForRead(const char* archive, DWORD flagsAndAttribut
                                 NULL, OPEN_EXISTING, flagsAndAttributes, NULL));
 }
 
+namespace
+{
+// Feed the normal ZIP parser from bounded reads on the approved archive handle.
+struct ProtectedZipListing
+{
+    Uac::ArchiveReadSession& session;
+    std::vector<BYTE> block = std::vector<BYTE>(Uac::archiveReadBlock);
+    ULONGLONG cachedOffset = 0;
+    DWORD cachedSize = 0;
+    bool independentWindows = false;
+
+    static DWORD WINAPI Read(void* context, ULONGLONG offset, void* bytes, DWORD count)
+    {
+        auto& listing = *static_cast<ProtectedZipListing*>(context);
+        const ULONGLONG size = listing.session.Size();
+        if (offset > size || count > size - offset)
+            return ERROR_HANDLE_EOF;
+        auto* output = static_cast<BYTE*>(bytes);
+        while (count)
+        {
+            if (offset < listing.cachedOffset || offset - listing.cachedOffset >= listing.cachedSize)
+            {
+                listing.cachedOffset = offset - offset % Uac::archiveReadBlock;
+                listing.cachedSize = static_cast<DWORD>(min(size - listing.cachedOffset, static_cast<ULONGLONG>(Uac::archiveReadBlock)));
+                // A long entry uses bounded windows on the same approved archive session.
+                const DWORD beginError = listing.independentWindows ? listing.session.BeginRead() : ERROR_SUCCESS;
+                if (beginError)
+                {
+                    listing.cachedSize = 0;
+                    return beginError;
+                }
+                const DWORD error = listing.session.Read(listing.cachedOffset, listing.block.data(), listing.cachedSize);
+                const DWORD endError = listing.independentWindows ? listing.session.EndRead() : ERROR_SUCCESS;
+                if (error || endError)
+                {
+                    listing.cachedSize = 0;
+                    return error ? error : endError;
+                }
+            }
+            const auto within = static_cast<DWORD>(offset - listing.cachedOffset);
+            const DWORD copied = min(count, listing.cachedSize - within);
+            memcpy(output, listing.block.data() + within, copied);
+            offset += copied;
+            output += copied;
+            count -= copied;
+        }
+        return ERROR_SUCCESS;
+    }
+
+};
+
+// Keep archive parsing in the ZIP plugin; the broker supplies only protected bytes.
+DWORD ReadProtectedZip(HWND owner, const char* archive, CSalamanderDirectory& directory,
+                       CPluginData*& plugin, CPluginDataInterfaceAbstract*& pluginData,
+                       CQuadWord& size, FILETIME& date, Uac::ArchiveReadSession* session,
+                       std::unique_ptr<Uac::ArchiveReadSession>& newSession)
+{
+    const std::wstring path = SalPathRemoveExtendedPrefixW(
+        SalMultiByteToWidePath(archive, IsValidPathUtf8Text(archive) ? CP_UTF8 : CP_ACP).c_str());
+    if (path.size() < 4 || _wcsicmp(path.c_str() + path.size() - 4, L".zip") != 0)
+        return ERROR_NOT_SUPPORTED;
+    plugin = Plugins.GetPluginDataFromSuffix("zip\\zip.spl");
+    if (!plugin || !plugin->InitDLL(owner, TRUE))
+        return ERROR_NOT_SUPPORTED;
+    const auto list = reinterpret_cast<SalListZipPanelV1>(GetProcAddress(plugin->GetPluginDLL(), "SalamanderListZipPanelV1"));
+    if (!list)
+        return ERROR_NOT_SUPPORTED;
+    if (!session || !session->IsOpen())
+    {
+        newSession = std::make_unique<Uac::ArchiveReadSession>();
+        if (!newSession->Prepare(path))
+            return ERROR_ACCESS_DENIED;
+        if (!ConfirmProtectedRead(owner, IDS_UAC_ZIP_TITLE, IDS_UAC_ZIP_CONFIRM, path))
+            return ERROR_CANCELLED;
+        const DWORD startError = newSession->Start(owner);
+        if (startError)
+            return startError;
+        session = newSession.get();
+    }
+
+    ProtectedZipListing listing{*session};
+    const SalZipReadSourceV1 source{session->Size(), &listing, ProtectedZipListing::Read, nullptr};
+    const std::wstring extended = SalPathAddExtendedPrefixW(path.c_str());
+    const DWORD beginError = session->BeginRead();
+    if (beginError)
+        return beginError;
+    EnterPlugin();
+    const DWORD error = list(&source, &directory, &pluginData);
+    LeavePlugin();
+    const DWORD endError = session->EndRead();
+    if (error)
+        return error;
+#ifdef _DEBUG
+    if (pluginData)
+        plugin->OpenedPDCounter++;
+#endif
+
+    if (endError)
+    {
+        directory.Clear(pluginData);
+        plugin->GetPluginInterface()->ReleasePluginDataInterface(pluginData);
+        pluginData = nullptr;
+        return endError;
+    }
+
+    size.SetUI64(session->Size());
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    date = {};
+    if (GetFileAttributesExW(extended.c_str(), GetFileExInfoStandard, &attributes))
+        date = attributes.ftLastWriteTime;
+    return ERROR_SUCCESS;
+}
+}
+
+namespace
+{
+DWORD WINAPI AppendProtectedZipBytes(void* context, const BYTE* bytes, DWORD count)
+{
+    auto& data = *static_cast<std::vector<BYTE>*>(context);
+    if (count > Uac::maxBoundedCopyBytes - data.size())
+        return ERROR_FILE_TOO_LARGE;
+    data.insert(data.end(), bytes, bytes + count);
+    return ERROR_SUCCESS;
+}
+}
+
+DWORD CFilesWindow::ReadProtectedZipEntry(const CFileData& file, const std::string& entry, std::vector<BYTE>& bytes)
+{
+    bytes.clear();
+    if (file.Size.Value > Uac::maxBoundedCopyBytes)
+        return ERROR_FILE_TOO_LARGE;
+    bytes.reserve(static_cast<size_t>(file.Size.Value));
+    const DWORD error = ReadProtectedZipEntry(file, entry.c_str(), Uac::maxBoundedCopyBytes,
+                                             AppendProtectedZipBytes, &bytes);
+    if (error)
+        bytes.clear();
+    return error;
+}
+
+DWORD CFilesWindow::ReadProtectedZipEntry(const CFileData& file, const char* name, ULONGLONG maxBytes,
+                                         SalZipWrite write, void* context)
+{
+    if (!IsProtectedZip() || !ProtectedZipSession || !ProtectedZipSession->IsOpen())
+        return ERROR_PIPE_NOT_CONNECTED;
+    CPluginData* plugin = GetPluginDataForPluginIface();
+    if (!plugin)
+        return ERROR_NOT_SUPPORTED;
+    const auto read = reinterpret_cast<SalReadZipEntryV1>(
+        GetProcAddress(plugin->GetPluginDLL(), "SalamanderReadZipEntryV1"));
+    if (!read)
+        return ERROR_NOT_SUPPORTED;
+
+    auto& session = *ProtectedZipSession;
+    ProtectedZipListing listing{session};
+    listing.independentWindows = true;
+    const SalZipReadSourceV1 source{session.Size(), &listing, ProtectedZipListing::Read, nullptr};
+    EnterPlugin();
+    const DWORD error = read(&source, name, &file, maxBytes, write, context);
+    LeavePlugin();
+    return error;
+}
+
+namespace
+{
+struct ProtectedZipViewerOutput
+{
+    HANDLE file;
+    ULONGLONG length = 0;
+
+    static DWORD WINAPI Write(void* context, const BYTE* bytes, DWORD count)
+    {
+        auto& output = *static_cast<ProtectedZipViewerOutput*>(context);
+        while (count)
+        {
+            DWORD written = 0;
+            if (!WriteFile(output.file, bytes, count, &written, nullptr))
+                return GetLastError();
+            if (!written)
+                return ERROR_WRITE_FAULT;
+            output.length += written;
+            bytes += written;
+            count -= written;
+        }
+        return ERROR_SUCCESS;
+    }
+};
+
+struct ProtectedZipTemporaryHandle
+{
+    HANDLE value;
+    ~ProtectedZipTemporaryHandle() { if (value != INVALID_HANDLE_VALUE) HANDLES(CloseHandle(value)); }
+};
+}
+
+DWORD CFilesWindow::ReadProtectedZipViewer(const CFileData& file, const char* name, HANDLE& readHandle)
+{
+    readHandle = nullptr;
+    if (file.Size.Value > static_cast<ULONGLONG>(MAXLONGLONG))
+        return ERROR_FILE_TOO_LARGE;
+
+    // Keep decoded protected bytes private and remove them when the viewer closes.
+    std::vector<wchar_t> temporary(32768);
+    const DWORD length = GetTempPathW(static_cast<DWORD>(temporary.size()), temporary.data());
+    if (!length)
+        return GetLastError();
+    if (length >= temporary.size())
+        return ERROR_FILENAME_EXCED_RANGE;
+    GUID guid{};
+    wchar_t id[39]{};
+    if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, ARRAYSIZE(id)))
+        return ERROR_GEN_FAILURE;
+    const std::wstring path = SalPathAddExtendedPrefixW(
+        (std::wstring(temporary.data()) + L"Samandarin-Viewer-" + id + L".tmp").c_str());
+    ProtectedZipTemporaryHandle writer{HANDLES_Q(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
+                                                             0, nullptr, CREATE_NEW,
+                                                             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE |
+                                                                 FILE_FLAG_SEQUENTIAL_SCAN,
+                                                             nullptr))};
+    if (writer.value == INVALID_HANDLE_VALUE)
+        return GetLastError();
+
+    ProtectedZipViewerOutput output{writer.value};
+    DWORD error = ReadProtectedZipEntry(file, name, file.Size.Value, ProtectedZipViewerOutput::Write, &output);
+    if (!error && output.length != file.Size.Value)
+        error = ERROR_HANDLE_EOF;
+    if (!error && !NOHANDLES(DuplicateHandle(GetCurrentProcess(), writer.value, GetCurrentProcess(), &readHandle,
+                                             FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FALSE, 0)))
+        error = GetLastError();
+    return error;
+}
+
 BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archivePath,
                                        int suggestedTopIndex, const char* suggestedFocusName,
                                        BOOL forceUpdate, BOOL* noChange, BOOL refreshListBox,
                                        int* failReason, BOOL isRefresh, BOOL canFocusFileName,
-                                       BOOL isHistory, CPluginData* forcedPlugin)
+                                       BOOL isHistory, CPluginData* forcedPlugin, bool allowProtectedZip)
 {
-    if (!isRefresh && !ConfirmUnlockTabForPathChange())
-        return FALSE;
-
     CALL_STACK_MESSAGE10("CFilesWindow::ChangePathToArchive(%s, %s, %d, %s, %d, , %d, , %d, %d, %d)",
                          archive, archivePath, suggestedTopIndex, suggestedFocusName,
                          forceUpdate, refreshListBox, isRefresh, canFocusFileName, isHistory);
@@ -3361,14 +3797,8 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
         suggestedFocusName = backup3;
     }
 
-    // restore panel state info (top-index + focused-name) before potentially closing this path
-    RefreshPathHistoryData();
-
     if (noChange != NULL)
         *noChange = TRUE;
-
-    if (!isRefresh)
-        MainWindow->CancelPanelsUI(); // cancel QuickSearch and QuickEdit
 
     // restore DefaultDir
     MainWindow->UpdateDefaultDir(TRUE);
@@ -3387,6 +3817,37 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
     }
     archive = backup1;
 
+    const std::wstring archivePathW = SalMultiByteToWidePath(
+        archive, IsValidPathUtf8Text(archive) ? CP_UTF8 : CP_ACP);
+    if (archivePathW.empty())
+    {
+        if (failReason != NULL)
+            *failReason = CHPPFR_INVALIDPATH;
+        return FALSE;
+    }
+    if (isRefresh && IsProjectWorkspaceRestricted() && !IsProjectWorkspacePath(archivePathW.c_str()))
+    {
+        if (failReason != NULL)
+            *failReason = CHPPFR_INVALIDPATH;
+        return FALSE; // do not recover or refresh an archive through a path now resolving outside the root
+    }
+    if (!isRefresh && !ConfirmUnlockTabForPathChange(archivePathW.c_str(), TRUE))
+        return FALSE;
+
+    // Do not change the saved current-path history when the user declines the destination.
+    RefreshPathHistoryData();
+
+    if (!isRefresh)
+        MainWindow->CancelPanelsUI(); // cancel QuickSearch and QuickEdit after confirmation
+
+    const bool sameProtectedZip = IsProtectedZip() && StrICmp(GetZIPArchive(), archive) == 0;
+    if (sameProtectedZip && isRefresh && !allowProtectedZip)
+    {
+        if (failReason != NULL)
+            *failReason = CHPPFR_SUCCESS;
+        return TRUE; // RefreshDirectory retains the authorized listing on background refresh.
+    }
+
     //---  start the waiting cursor
     BOOL setWait = (GetCursor() != LoadCursor(NULL, IDC_WAIT)); // is it already waiting?
     HCURSOR oldCur;
@@ -3404,7 +3865,7 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
     BOOL checkPath = TRUE;
     BOOL forceUpdateInt = FALSE; // is path change required? (possibly even to disk)
     BOOL tryPathWithArchiveOnError = isHistory;
-    if (!Is(ptZIPArchive) || StrICmp(GetZIPArchive(), archive) != 0) // not the archive or a different archive
+    if (!Is(ptZIPArchive) || StrICmp(GetZIPArchive(), archive) != 0 || (sameProtectedZip && forceUpdate && allowProtectedZip))
     {
 
     _REOPEN_ARCHIVE:
@@ -3473,8 +3934,11 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
             if (PackerFormatConfig.PackIsArchive(archive) || pluginForOpen != NULL) // is it an archive?
             {
                 // retrieve file info (does it exist?, size, date & time)
+                // Reuse only the session for this archive; otherwise try an ordinary open.
+                auto* existingZipSession = sameProtectedZip ? ProtectedZipSession.get() : nullptr;
+                const bool reuseZipSession = existingZipSession && existingZipSession->IsOpen();
                 DWORD err2 = NO_ERROR;
-                HANDLE file = OpenArchiveFileForRead(archive, FILE_ATTRIBUTE_NORMAL);
+                HANDLE file = reuseZipSession ? INVALID_HANDLE_VALUE : OpenArchiveFileForRead(archive, FILE_ATTRIBUTE_NORMAL);
                 if (file != INVALID_HANDLE_VALUE)
                 {
                     GetFileTime(file, NULL, NULL, &archiveDate);
@@ -3483,9 +3947,14 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
                     HANDLES(CloseHandle(file));
                 }
                 else
-                    err2 = GetLastError();
+                    err2 = reuseZipSession ? ERROR_ACCESS_DENIED : GetLastError();
 
-                if (err2 != NO_ERROR)
+                const char* extension = strrchr(archive, '.');
+                // Only an explicitly permitted ZIP read after access denial may
+                // switch to the protected archive path.
+                const bool protectedZip = allowProtectedZip && err2 == ERROR_ACCESS_DENIED &&
+                                          extension && _stricmp(extension, ".zip") == 0;
+                if (err2 != NO_ERROR && !protectedZip)
                 {
                     if (!isRefresh) // during refresh missing-path messages are not displayed
                         DialogError(HWindow, BUTTONS_OK, archive, GetErrorText(err2), LoadStr(IDS_ERROROPENINGFILE));
@@ -3502,14 +3971,36 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
                 CPluginDataInterfaceAbstract* pluginData = NULL;
                 CPluginData* plugin = NULL;
-                if (!nullFile)
-                    CreateSafeWaitWindow(LoadStr(IDS_LISTINGARCHIVE), NULL, 2000, FALSE, MainWindow->HWindow);
-                if (nullFile || PackList(this, archive, *newArchiveDir, pluginData, plugin, pluginForOpen))
+                bool listed = false;
+                std::unique_ptr<Uac::ArchiveReadSession> newZipSession;
+                if (protectedZip)
+                {
+                    nullFile = FALSE;
+                    try
+                    {
+                        err2 = ReadProtectedZip(HWindow, archive, *newArchiveDir, plugin, pluginData, archiveSize,
+                                                archiveDate, existingZipSession, newZipSession);
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        err2 = ERROR_NOT_ENOUGH_MEMORY;
+                    }
+                    listed = err2 == ERROR_SUCCESS;
+                    if (!listed && err2 != ERROR_CANCELLED)
+                        DialogError(HWindow, BUTTONS_OK, archive, GetErrorText(err2), LoadStr(IDS_UAC_ZIP_TITLE));
+                }
+                else
+                {
+                    if (!nullFile)
+                        CreateSafeWaitWindow(LoadStr(IDS_LISTINGARCHIVE), NULL, 2000, FALSE, MainWindow->HWindow);
+                    listed = nullFile || PackList(this, archive, *newArchiveDir, pluginData, plugin, pluginForOpen);
+                }
+                if (listed)
                 {
                     // free the cache so it does not linger in the object
                     newArchiveDir->FreeAddCache();
 
-                    if (!nullFile)
+                    if (!protectedZip && !nullFile)
                         DestroySafeWaitWindow();
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
@@ -3529,6 +4020,9 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
                             isTheSamePath = TRUE;
                     }
 
+                    if (protectedZip && reuseZipSession)
+                        newZipSession = std::move(ProtectedZipSession);
+
                     // success, switch to the new path - because listing the archive can be time-consuming
                     // the path changes even if the target path doesn't exist - applies to
                     // Change Directory (Shift+F7) which otherwise wouldn't change it
@@ -3542,6 +4036,9 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
                         DirectoryLine->HideThrobberAndSecurityIcon();
 
                     SetPanelType(ptZIPArchive);
+                    // Commit the archive and its session together after listing succeeds.
+                    ProtectedZip = protectedZip;
+                    ProtectedZipSession = std::move(newZipSession);
                     SetPath(path);
                     UpdateDriveIcon(FALSE);
                     SetArchiveDir(newArchiveDir);
@@ -3566,7 +4063,8 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
                 }
                 else
                 {
-                    DestroySafeWaitWindow(); // nullFile must be FALSE, so the check is omitted...
+                    if (!protectedZip)
+                        DestroySafeWaitWindow(); // nullFile must be FALSE
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
                     TRACE_I("Unable to open file " << archive << ".");
                     delete newArchiveDir;
@@ -3762,6 +4260,635 @@ BOOL CFilesWindow::ChangePathToArchive(const char* archive, const char* archiveP
     return ok;
 }
 
+static BOOL IncrementalRowVisible(CFilesWindow* panel, const CFileData* file, BOOL isDir)
+{
+    if (panel == NULL || file == NULL)
+        return FALSE;
+    if (Configuration.NotHiddenSystemFiles &&
+        (file->Hidden != 0 ||
+         (file->Attr & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0))
+        return FALSE;
+    if (!isDir && panel->FilterEnabled &&
+        !(file->UseWideName()
+              ? panel->Filter.AgreeMasksW(file->NameW, NULL)
+              : panel->Filter.AgreeMasks(file->Name, file->Ext)))
+        return FALSE;
+    if (file->Name != NULL && panel->HiddenNames.Contains(isDir, file->Name))
+        return FALSE;
+    return TRUE;
+}
+
+static void RemoveIncrementalPanelItem(CFilesWindow* panel, DWORD_PTR pluginData, BOOL isDir)
+{
+    if (panel == NULL || pluginData == 0)
+        return;
+    CFilesArray* items = isDir ? panel->Dirs : panel->Files;
+    if (items == NULL)
+        return;
+    items->SetDeleteData(FALSE);
+    for (int index = items->Count - 1; index >= 0; --index)
+    {
+        if (items->At(index).PluginData != pluginData)
+            continue;
+        if (items->At(index).Selected != 0 && panel->SelectedCount > 0)
+            panel->SelectedCount--;
+        items->Delete(index);
+        return;
+    }
+}
+
+static void ReplaceIncrementalItemName(CSalamanderDirectory* liveDir, CFileData* directoryItem,
+                                       CFileData* panelItem, const char* newName)
+{
+    if (liveDir == NULL || directoryItem == NULL || newName == NULL)
+        return;
+    if (directoryItem->Name != NULL && strcmp(directoryItem->Name, newName) == 0)
+        return;
+    char* copy = DupStr(newName);
+    if (copy == NULL)
+        return;
+    int length = (int)strlen(copy);
+    if (length > 511)
+    {
+        free(copy);
+        return;
+    }
+    char* oldName = directoryItem->Name;
+    directoryItem->Name = copy;
+    directoryItem->NameLen = length;
+    if ((liveDir->GetValidData() & VALID_DATA_EXTENSION) == 0)
+        directoryItem->Ext = copy + directoryItem->NameLen;
+    else
+    {
+        char* extension = strrchr(copy, '.');
+        directoryItem->Ext = extension != NULL ? extension + 1 : copy + directoryItem->NameLen;
+    }
+    if (panelItem != NULL)
+    {
+        panelItem->Name = copy;
+        panelItem->NameLen = directoryItem->NameLen;
+        panelItem->Ext = directoryItem->Ext;
+    }
+    if (oldName != NULL)
+        free(oldName);
+}
+
+static void EnqueueIncrementalPluginIcon(CFilesWindow* panel, CFileData* file)
+{
+    if (panel == NULL || panel->IconCache == NULL || file == NULL || file->Name == NULL)
+        return;
+    CIconData iconData;
+    iconData.FSFileData = file;
+    iconData.SetReadingDone(0);
+    int nameLen = file->NameLen + 4;
+    nameLen -= nameLen & 0x3;
+    if (nameLen < 4)
+        nameLen = 4;
+    iconData.NameAndData = (char*)malloc(nameLen);
+    if (iconData.NameAndData == NULL)
+        return;
+    int copyLength = file->NameLen;
+    if (copyLength < 0)
+        copyLength = 0;
+    if (copyLength > nameLen)
+        copyLength = nameLen;
+    if (copyLength > 0)
+        memcpy(iconData.NameAndData, file->Name, copyLength);
+    memset(iconData.NameAndData + copyLength, 0, nameLen - copyLength);
+    iconData.SetFlag(0);
+    iconData.SetIndex(panel->IconCache->AllocIcon(NULL, NULL));
+    if (iconData.GetIndex() == -1)
+    {
+        free(iconData.NameAndData);
+        return;
+    }
+    panel->IconCache->Add(iconData);
+    if (!panel->IconCache->IsGood())
+    {
+        free(iconData.NameAndData);
+        panel->IconCache->ResetState();
+    }
+}
+
+struct IncrementalLiveRef
+{
+    BOOL IsDir;
+    int Index;
+};
+
+struct IncrementalPanelRef
+{
+    BOOL IsDir;
+    int Index;
+};
+
+struct IncrementalIconBind
+{
+    DWORD_PTR PluginData;
+    int Index;
+};
+
+BOOL CFilesWindow::ApplyIncrementalPluginFSRefresh(
+    CPluginFSInterfaceEncapsulation& pluginFS, CSalamanderDirectory* liveDir,
+    CSalamanderDirectory* listedDir, CPluginDataInterfaceAbstract* listedPluginData)
+{
+    CALL_STACK_MESSAGE1("CFilesWindow::ApplyIncrementalPluginFSRefresh()");
+    if (liveDir == NULL || listedDir == NULL || liveDir == listedDir ||
+        Files == NULL || Dirs == NULL)
+        return FALSE;
+    CFilesArray* liveFiles = liveDir->GetFiles("");
+    CFilesArray* liveDirs = liveDir->GetDirs("");
+    CFilesArray* listedFiles = listedDir->GetFiles("");
+    CFilesArray* listedDirs = listedDir->GetDirs("");
+    if (liveFiles == NULL || liveDirs == NULL || listedFiles == NULL || listedDirs == NULL)
+        return FALSE;
+
+    if (ListBox != NULL)
+    {
+        ListBox->BeginPaintSuppression();
+        IncrementalPluginFSPaintSuppressed = TRUE;
+    }
+    if (UseSystemIcons || UseThumbnails)
+        SleepIconCacheThread();
+    IncrementalListingComplete = pluginFS.IsIncrementalListingComplete();
+    IncrementalFocusIsUpDir = FALSE;
+    IncrementalFocusPluginData = 0;
+    IncrementalFocusName.clear();
+    IncrementalSavedFocusIndex = GetCaretIndex();
+    if (IncrementalSavedFocusIndex >= 0 &&
+        IncrementalSavedFocusIndex < Dirs->Count + Files->Count)
+    {
+        const CFileData* focus = IncrementalSavedFocusIndex < Dirs->Count
+                                     ? &Dirs->At(IncrementalSavedFocusIndex)
+                                     : &Files->At(IncrementalSavedFocusIndex - Dirs->Count);
+        IncrementalFocusPluginData = focus->PluginData;
+        if (focus->Name != NULL)
+            IncrementalFocusName = focus->Name;
+        IncrementalFocusIsUpDir = IncrementalSavedFocusIndex < Dirs->Count &&
+                                  focus->Name != NULL && strcmp(focus->Name, "..") == 0;
+    }
+
+    std::vector<IncrementalIconBind> iconBinds;
+    if (GetPluginIconsType() == pitFromPlugin && IconCache != NULL)
+    {
+        iconBinds.reserve(IconCache->Count);
+        for (int index = 0; index < IconCache->Count; ++index)
+        {
+            const CFileData* file = IconCache->At(index).FSFileData;
+            if (file == NULL || file->PluginData == 0)
+                continue;
+            IncrementalIconBind bind;
+            bind.PluginData = file->PluginData;
+            bind.Index = index;
+            iconBinds.push_back(bind);
+        }
+    }
+
+    liveFiles->Reserve(liveFiles->Count + listedFiles->Count);
+    liveDirs->Reserve(liveDirs->Count + listedDirs->Count);
+
+    std::unordered_map<std::string, IncrementalLiveRef> liveByKey;
+    for (int index = 0; index < liveFiles->Count; ++index)
+    {
+        char key[256];
+        if (!pluginFS.CopyFileSystemItemKey(&liveFiles->At(index), key, (int)sizeof(key)))
+            continue;
+        IncrementalLiveRef ref;
+        ref.IsDir = FALSE;
+        ref.Index = index;
+        liveByKey[key] = ref;
+    }
+    for (int index = 0; index < liveDirs->Count; ++index)
+    {
+        CFileData* dirItem = &liveDirs->At(index);
+        if (dirItem->Name != NULL && strcmp(dirItem->Name, "..") == 0)
+            continue;
+        char key[256];
+        if (!pluginFS.CopyFileSystemItemKey(dirItem, key, (int)sizeof(key)))
+            continue;
+        IncrementalLiveRef ref;
+        ref.IsDir = TRUE;
+        ref.Index = index;
+        liveByKey[key] = ref;
+    }
+
+    std::unordered_map<DWORD_PTR, IncrementalPanelRef> panelByData;
+    for (int index = 0; index < Files->Count; ++index)
+    {
+        if (Files->At(index).PluginData == 0)
+            continue;
+        IncrementalPanelRef ref;
+        ref.IsDir = FALSE;
+        ref.Index = index;
+        panelByData[Files->At(index).PluginData] = ref;
+    }
+    for (int index = 0; index < Dirs->Count; ++index)
+    {
+        if (Dirs->At(index).PluginData == 0)
+            continue;
+        IncrementalPanelRef ref;
+        ref.IsDir = TRUE;
+        ref.Index = index;
+        panelByData[Dirs->At(index).PluginData] = ref;
+    }
+
+    std::unordered_map<std::string, char> seen;
+    std::unordered_map<std::string, char> queued;
+    std::unordered_map<DWORD_PTR, char> reloadIcons;
+    std::vector<DWORD_PTR> hiddenFiles;
+    std::vector<DWORD_PTR> hiddenDirs;
+    std::vector<int> fileAdds;
+    std::vector<int> dirAdds;
+    CFilesArray* listedArrays[2] = {listedFiles, listedDirs};
+    for (int arrayIndex = 0; arrayIndex < 2; ++arrayIndex)
+    {
+        const BOOL isDir = arrayIndex == 1;
+        CFilesArray* listed = listedArrays[arrayIndex];
+        for (int index = 0; index < listed->Count; ++index)
+        {
+            CFileData* source = &listed->At(index);
+            if (source->Name != NULL && strcmp(source->Name, "..") == 0)
+                continue;
+            char key[256];
+            if (!pluginFS.CopyFileSystemItemKey(source, key, (int)sizeof(key)))
+                continue;
+            std::unordered_map<std::string, IncrementalLiveRef>::iterator found = liveByKey.find(key);
+            if (found != liveByKey.end() && found->second.IsDir == isDir)
+            {
+                CFilesArray* liveItems = isDir ? liveDirs : liveFiles;
+                CFileData* target = &liveItems->At(found->second.Index);
+                BOOL reloadIcon = FALSE;
+                pluginFS.UpdateFileSystemItem(target, source, isDir, &reloadIcon);
+                CFileData* panelItem = NULL;
+                std::unordered_map<DWORD_PTR, IncrementalPanelRef>::iterator panelFound =
+                    panelByData.find(target->PluginData);
+                if (panelFound != panelByData.end() && panelFound->second.IsDir == isDir &&
+                    panelFound->second.Index >= 0)
+                {
+                    CFilesArray* panelItems = isDir ? Dirs : Files;
+                    if (panelFound->second.Index < panelItems->Count)
+                        panelItem = &panelItems->At(panelFound->second.Index);
+                }
+                ReplaceIncrementalItemName(liveDir, target, panelItem, source->Name);
+                const BOOL visible = IncrementalRowVisible(this, target, isDir);
+                if (panelItem != NULL && visible)
+                {
+                    panelItem->Attr = target->Attr;
+                    panelItem->Dirty = 1;
+                }
+                else if (panelItem != NULL && target->PluginData != 0)
+                {
+                    if (isDir)
+                        hiddenDirs.push_back(target->PluginData);
+                    else
+                        hiddenFiles.push_back(target->PluginData);
+                }
+                else if (target->PluginData != 0 && visible)
+                {
+                    CFilesArray* panelItems = isDir ? Dirs : Files;
+                    CFileData copy = *target;
+                    panelItems->SetDeleteData(FALSE);
+                    panelItems->Add(copy);
+                    if (!panelItems->IsGood())
+                        panelItems->ResetState();
+                }
+                if (reloadIcon && target->PluginData != 0)
+                    reloadIcons[target->PluginData] = 1;
+                seen[key] = 1;
+                continue;
+            }
+            if (queued.find(key) != queued.end())
+                continue;
+            queued[key] = 1;
+            if (found == liveByKey.end())
+                seen[key] = 1;
+            if (isDir)
+                dirAdds.push_back(index);
+            else
+                fileAdds.push_back(index);
+        }
+    }
+
+    for (size_t index = 0; index < hiddenFiles.size(); ++index)
+        RemoveIncrementalPanelItem(this, hiddenFiles[index], FALSE);
+    for (size_t index = 0; index < hiddenDirs.size(); ++index)
+        RemoveIncrementalPanelItem(this, hiddenDirs[index], TRUE);
+
+    std::unordered_map<int, char> fileAddIndex;
+    std::unordered_map<int, char> dirAddIndex;
+    for (size_t index = 0; index < fileAdds.size(); ++index)
+        fileAddIndex[fileAdds[index]] = 1;
+    for (size_t index = 0; index < dirAdds.size(); ++index)
+        dirAddIndex[dirAdds[index]] = 1;
+    std::vector<CFileData> addedFiles;
+    std::vector<CFileData> addedDirs;
+    for (int index = listedFiles->Count - 1; index >= 0; --index)
+    {
+        if (fileAddIndex.find(index) == fileAddIndex.end())
+            continue;
+        addedFiles.push_back(listedFiles->At(index));
+        listedFiles->Detach(index);
+    }
+    for (int index = listedDirs->Count - 1; index >= 0; --index)
+    {
+        if (dirAddIndex.find(index) == dirAddIndex.end())
+            continue;
+        addedDirs.push_back(listedDirs->At(index));
+        listedDirs->Detach(index);
+    }
+    listedDir->Clear(listedPluginData);
+
+    std::vector<CFileData>* addedGroups[2] = {&addedFiles, &addedDirs};
+    for (int group = 0; group < 2; ++group)
+    {
+        const BOOL isDir = group == 1;
+        std::vector<CFileData>& added = *addedGroups[group];
+        for (size_t index = 0; index < added.size(); ++index)
+        {
+            CFileData item = added[index];
+            if (item.Name == NULL)
+            {
+                if (PluginData.NotEmpty())
+                    PluginData.ReleasePluginData2(item, isDir);
+                continue;
+            }
+            const BOOL addedToDirectory = isDir ? liveDir->AddDir(NULL, item, NULL)
+                                                : liveDir->AddFile(NULL, item, NULL);
+            if (!addedToDirectory)
+            {
+                if (PluginData.NotEmpty())
+                    PluginData.ReleasePluginData2(item, isDir);
+                if (item.Name != NULL)
+                    free(item.Name);
+                continue;
+            }
+            CFilesArray* liveItems = isDir ? liveDirs : liveFiles;
+            if (liveItems->Count < 1)
+                continue;
+            CFileData stored = liveItems->At(liveItems->Count - 1);
+            if (stored.PluginData == 0 || !IncrementalRowVisible(this, &stored, isDir))
+                continue;
+            CFilesArray* panelItems = isDir ? Dirs : Files;
+            panelItems->SetDeleteData(FALSE);
+            panelItems->Add(stored);
+            if (!panelItems->IsGood())
+                panelItems->ResetState();
+        }
+    }
+
+    if (IncrementalListingComplete)
+    {
+        for (int index = liveFiles->Count - 1; index >= 0; --index)
+        {
+            CFileData* file = &liveFiles->At(index);
+            if (file->Name != NULL && strcmp(file->Name, "..") == 0)
+                continue;
+            char key[256];
+            if (!pluginFS.CopyFileSystemItemKey(file, key, (int)sizeof(key)) ||
+                seen.find(key) != seen.end())
+                continue;
+            const DWORD_PTR pluginData = file->PluginData;
+            RemoveIncrementalPanelItem(this, pluginData, FALSE);
+            if (PluginData.NotEmpty() && pluginData != 0)
+                PluginData.ReleasePluginData2(*file, FALSE);
+            liveFiles->Delete(index);
+        }
+        for (int index = liveDirs->Count - 1; index >= 0; --index)
+        {
+            CFileData* dirItem = &liveDirs->At(index);
+            if (dirItem->Name != NULL && strcmp(dirItem->Name, "..") == 0)
+                continue;
+            char key[256];
+            if (!pluginFS.CopyFileSystemItemKey(dirItem, key, (int)sizeof(key)) ||
+                seen.find(key) != seen.end())
+                continue;
+            const DWORD_PTR pluginData = dirItem->PluginData;
+            RemoveIncrementalPanelItem(this, pluginData, TRUE);
+            if (PluginData.NotEmpty() && pluginData != 0)
+                PluginData.ReleasePluginData2(*dirItem, TRUE);
+            liveDirs->Delete(index);
+        }
+    }
+
+    std::unordered_map<DWORD_PTR, char> directoryData;
+    for (int index = 0; index < liveFiles->Count; ++index)
+        if (liveFiles->At(index).PluginData != 0)
+            directoryData[liveFiles->At(index).PluginData] = 1;
+    for (int index = 0; index < liveDirs->Count; ++index)
+        if (liveDirs->At(index).PluginData != 0)
+            directoryData[liveDirs->At(index).PluginData] = 1;
+    Files->SetDeleteData(FALSE);
+    Dirs->SetDeleteData(FALSE);
+    for (int index = Files->Count - 1; index >= 0; --index)
+    {
+        const DWORD_PTR pluginData = Files->At(index).PluginData;
+        if (pluginData == 0 || directoryData.find(pluginData) != directoryData.end())
+            continue;
+        if (Files->At(index).Selected != 0 && SelectedCount > 0)
+            SelectedCount--;
+        Files->Delete(index);
+    }
+    for (int index = Dirs->Count - 1; index >= 0; --index)
+    {
+        const DWORD_PTR pluginData = Dirs->At(index).PluginData;
+        if (pluginData == 0 || directoryData.find(pluginData) != directoryData.end())
+            continue;
+        if (Dirs->At(index).Selected != 0 && SelectedCount > 0)
+            SelectedCount--;
+        Dirs->Delete(index);
+    }
+
+    if (GetPluginIconsType() == pitFromPlugin && IconCache != NULL)
+    {
+        std::unordered_map<DWORD_PTR, CFileData*> byData;
+        for (int index = 0; index < liveFiles->Count; ++index)
+            if (liveFiles->At(index).PluginData != 0)
+                byData[liveFiles->At(index).PluginData] = &liveFiles->At(index);
+        for (int index = 0; index < liveDirs->Count; ++index)
+            if (liveDirs->At(index).PluginData != 0)
+                byData[liveDirs->At(index).PluginData] = &liveDirs->At(index);
+        BOOL rereadIcons = FALSE;
+        for (int bindIndex = (int)iconBinds.size() - 1; bindIndex >= 0; --bindIndex)
+        {
+            const IncrementalIconBind& bind = iconBinds[bindIndex];
+            if (bind.Index < 0 || bind.Index >= IconCache->Count)
+                continue;
+            CIconData& icon = IconCache->At(bind.Index);
+            std::unordered_map<DWORD_PTR, CFileData*>::iterator found = byData.find(bind.PluginData);
+            if (found == byData.end())
+            {
+                // CIconCache has no per-entry bitmap destructor. Dropping the
+                // row leaks one icon slot; freeing it here would reuse a slot
+                // another entry may still reference.
+                if (icon.NameAndData != NULL)
+                    free(icon.NameAndData);
+                icon.NameAndData = NULL;
+                icon.FSFileData = NULL;
+                IconCache->Delete(bind.Index);
+                continue;
+            }
+            icon.FSFileData = found->second;
+            if (reloadIcons.find(bind.PluginData) != reloadIcons.end())
+            {
+                icon.SetFlag(0);
+                icon.SetReadingDone(0);
+                rereadIcons = TRUE;
+            }
+        }
+        for (int index = IconCache->Count - 1; index >= 0; --index)
+        {
+            if (IconCache->At(index).FSFileData != NULL)
+                continue;
+            if (IconCache->At(index).NameAndData != NULL)
+                free(IconCache->At(index).NameAndData);
+            IconCache->At(index).NameAndData = NULL;
+            IconCache->Delete(index);
+        }
+        std::unordered_map<DWORD_PTR, char> cached;
+        for (int index = 0; index < IconCache->Count; ++index)
+        {
+            const CFileData* file = IconCache->At(index).FSFileData;
+            if (file != NULL && file->PluginData != 0)
+                cached[file->PluginData] = 1;
+        }
+        for (int index = 0; index < liveDirs->Count; ++index)
+        {
+            CFileData* file = &liveDirs->At(index);
+            if (file->PluginData == 0 || file->Name == NULL || strcmp(file->Name, "..") == 0)
+                continue;
+            if (cached.find(file->PluginData) != cached.end() ||
+                !PluginData.NotEmpty() ||
+                PluginData.HasSimplePluginIcon(*file, TRUE))
+                continue;
+            EnqueueIncrementalPluginIcon(this, file);
+            rereadIcons = TRUE;
+        }
+        for (int index = 0; index < liveFiles->Count; ++index)
+        {
+            CFileData* file = &liveFiles->At(index);
+            if (file->PluginData == 0 ||
+                cached.find(file->PluginData) != cached.end() ||
+                !PluginData.NotEmpty() ||
+                PluginData.HasSimplePluginIcon(*file, FALSE))
+                continue;
+            EnqueueIncrementalPluginIcon(this, file);
+            rereadIcons = TRUE;
+        }
+        if (IconCache->Count > 1)
+            IconCache->SortArray(0, IconCache->Count - 1, &PluginData);
+        if (rereadIcons)
+            IconCacheValid = FALSE;
+    }
+
+    IncrementalPluginFSRefresh = TRUE;
+    return TRUE;
+}
+
+void CFilesWindow::FinishIncrementalPluginFSRefresh(
+    BOOL changeSortType, BOOL currentReverseSort, CSortType currentSortType,
+    int topIndex, int xOffset, BOOL ensureFocusVisible, BOOL wholeItemVisible,
+    BOOL cutToClipChanged)
+{
+    CALL_STACK_MESSAGE1("CFilesWindow::FinishIncrementalPluginFSRefresh()");
+    IncrementalPluginFSRefresh = FALSE;
+    if (NewFSFiles != NULL)
+        delete NewFSFiles;
+    if (NewFSDirs != NULL)
+        delete NewFSDirs;
+    if (NewFSPluginFSDir != NULL)
+        delete NewFSPluginFSDir;
+    if (NewFSIconCache != NULL && NewFSIconCache != IconCache)
+        delete NewFSIconCache;
+    NewFSFiles = NULL;
+    NewFSDirs = NULL;
+    NewFSPluginFSDir = NULL;
+    NewFSIconCache = NULL;
+    OnlyDetachFSListing = FALSE;
+
+    CutToClipChanged = cutToClipChanged;
+    DontClearNextFocusName = FALSE;
+    if (changeSortType)
+    {
+        ReverseSort = currentReverseSort;
+        SortType = currentSortType;
+    }
+    if (UseSystemIcons || UseThumbnails)
+        SleepIconCacheThread();
+    SortDirectory();
+
+    int focusIndex = IncrementalSavedFocusIndex;
+    BOOL foundFocus = FALSE;
+    if (IncrementalFocusIsUpDir && Dirs != NULL && Dirs->Count > 0 &&
+        Dirs->At(0).Name != NULL && strcmp(Dirs->At(0).Name, "..") == 0)
+    {
+        focusIndex = 0;
+        foundFocus = TRUE;
+    }
+    if (!foundFocus && IncrementalFocusPluginData != 0 && Dirs != NULL && Files != NULL)
+    {
+        for (int index = 0; index < Dirs->Count; ++index)
+        {
+            if (Dirs->At(index).PluginData != IncrementalFocusPluginData)
+                continue;
+            focusIndex = index;
+            foundFocus = TRUE;
+            break;
+        }
+        if (!foundFocus)
+        {
+            for (int index = 0; index < Files->Count; ++index)
+            {
+                if (Files->At(index).PluginData != IncrementalFocusPluginData)
+                    continue;
+                focusIndex = Dirs->Count + index;
+                foundFocus = TRUE;
+                break;
+            }
+        }
+    }
+    if (!foundFocus && !IncrementalFocusName.empty() && Dirs != NULL && Files != NULL)
+    {
+        for (int index = 0; index < Dirs->Count; ++index)
+        {
+            if (Dirs->At(index).Name == NULL ||
+                strcmp(Dirs->At(index).Name, IncrementalFocusName.c_str()) != 0)
+                continue;
+            focusIndex = index;
+            foundFocus = TRUE;
+            break;
+        }
+        if (!foundFocus)
+        {
+            for (int index = 0; index < Files->Count; ++index)
+            {
+                if (Files->At(index).Name == NULL ||
+                    strcmp(Files->At(index).Name, IncrementalFocusName.c_str()) != 0)
+                    continue;
+                focusIndex = Dirs->Count + index;
+                foundFocus = TRUE;
+                break;
+            }
+        }
+    }
+    const int itemCount = (Dirs != NULL ? Dirs->Count : 0) + (Files != NULL ? Files->Count : 0);
+    if (itemCount <= 0)
+        focusIndex = 0;
+    else if (focusIndex < 0 || focusIndex >= itemCount)
+        focusIndex = itemCount - 1;
+
+    VisibleItemsArray.InvalidateArr();
+    VisibleItemsArraySurround.InvalidateArr();
+    RefreshListBox(xOffset, topIndex, focusIndex, ensureFocusVisible, wholeItemVisible);
+    if (IncrementalPluginFSPaintSuppressed && ListBox != NULL)
+        ListBox->EndPaintSuppression();
+    IncrementalPluginFSPaintSuppressed = FALSE;
+    if (IncrementalListingComplete && DirectoryLine != NULL)
+        DirectoryLine->HideThrobberAndSecurityIcon();
+    WaitBeforeReadingIcons = 0;
+    if (UseSystemIcons || UseThumbnails)
+        WakeupIconCacheThread();
+}
+
 BOOL CFilesWindow::ChangeAndListPathOnFS(const char* fsName, int fsNameIndex, const char* fsUserPart,
                                          CPluginFSInterfaceEncapsulation& pluginFS, CSalamanderDirectory* dir,
                                          CPluginDataInterfaceAbstract*& pluginData, BOOL& shorterPath,
@@ -3930,6 +5057,28 @@ BOOL CFilesWindow::ChangeAndListPathOnFS(const char* fsName, int fsNameIndex, co
             // attempt to list files and directories from the current path
             if (pluginFS.ListCurrentPath(workDir, pluginData, pluginIconsType, forceUpdate)) // succeeded ...
             {
+                BOOL appliedIncremental = FALSE;
+                if (IncrementalPluginFSRefreshRequested &&
+                    keepOldListing != NULL && *keepOldListing &&
+                    dir != workDir &&
+                    pluginFS.IsServiceSupported(FS_SERVICE_INCREMENTAL_REFRESH) &&
+                    currentPath != NULL &&
+                    pluginFS.IsCurrentPath(pluginFS.GetPluginFSNameIndex(),
+                                           currentPathFSNameIndex, currentPath))
+                {
+                    appliedIncremental = ApplyIncrementalPluginFSRefresh(
+                        pluginFS, dir, workDir, pluginData);
+                }
+                if (appliedIncremental)
+                {
+                    pluginFS.ReleaseUninstalledFileSystemPluginData(pluginData);
+                    pluginData = NULL;
+                    if (cancel != NULL)
+                        *cancel = TRUE;
+                    shorterPath = FALSE;
+                    ok = TRUE;
+                    break;
+                }
                 if (keepOldListing != NULL && *keepOldListing) // we already have the new listing; discard the old one
                 {
                     // release listing data in the panel
@@ -4043,7 +5192,13 @@ BOOL CFilesWindow::ChangePathToPluginFS(const char* fsName, const char* fsUserPa
                                         BOOL* noChange, BOOL refreshListBox, int* failReason, BOOL isRefresh,
                                         BOOL canFocusFileName, BOOL convertPathToInternal)
 {
-    if (!isRefresh && !ConfirmUnlockTabForPathChange())
+    if (isRefresh && IsProjectWorkspaceRestricted())
+    {
+        if (failReason != NULL)
+            *failReason = CHPPFR_INVALIDPATH;
+        return FALSE;
+    }
+    if (!isRefresh && !ConfirmUnlockTabForPathChange(L"", FALSE))
         return FALSE;
 
     CALL_STACK_MESSAGE11("CFilesWindow::ChangePathToPluginFS(%s, %s, %d, %s, %d, %d, , %d, , %d, %d, %d)",
@@ -4561,6 +5716,9 @@ BOOL CFilesWindow::ChangePathToDetachedFS(int fsIndex, int suggestedTopIndex,
     CALL_STACK_MESSAGE9("CFilesWindow::ChangePathToDetachedFS(%d, %d, %s, %d, , %s, %s, %d, %d)", fsIndex,
                         suggestedTopIndex, suggestedFocusName, refreshListBox, newFSName, newUserPart,
                         mode, canFocusFileName);
+
+    if (!ConfirmUnlockTabForPathChange(L"", FALSE))
+        return FALSE;
 
     char backup[MAX_PATH];
     if (suggestedFocusName != NULL)

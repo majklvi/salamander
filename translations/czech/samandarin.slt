@@ -5,9 +5,9 @@ VERSION,"0,11,0,197"
 
 [TRANSLATION]
 LANGID,1029
-AUTHOR,"KRtekTM"
+AUTHOR,"KRtekTM, Open Samandarin Authors"
 WEB,"open.samandarin.net"
-COMMENT,"automatic translate with gpt-5.4-nano"
+COMMENT,"czech (automatic AI translation)"
 
 [STRINGTABLE 0]
 46,1,"Oznámení aktualizací Samandarin"
@@ -17,9 +17,9 @@ COMMENT,"automatic translate with gpt-5.4-nano"
 48,1,"Kontroluje vydání na GitHubu a nabízí otevřít nejnovější sestavení Samandarin."
 49,1,"open.samandarin.netdownload"
 50,1,"Zkontrolovat aktualizace nyní"
-51,1,"Neočekávaná spravovaná výjimka:"
-52,1,"Nelze inicializovat spravovaného pomocníka Samandarin.\nOvěřte, že Samandarin.Managed.dll je umístěn vedle zásuvného modulu."
-53,1,"Nelze spustit kontrolu spravované aktualizace."
+51,1,"Neočekávaná chyba nativního aktualizátoru:"
+52,1,"Nelze inicializovat nativní aktualizátor Samandarin."
+53,1,"Nelze spustit kontrolu aktualizací."
 54,1,"Neznámý příkaz."
 55,1,"K dispozici je novější sestavení Samandarin."
 56,1,"Aktuální verze: {0}"

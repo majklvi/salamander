@@ -2,11 +2,16 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-11-28 | Navigate local PDFs with a file URL. | WebView2's virtual-host folder mapping fails to open the reported PDF. | https://github.com/KRtkovo-eu-AI/salamander/issues/884 | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Track document Find open/close messages for Escape. | Keep the first Escape on the Find bar and close the viewer only after it is closed. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Fix return statements in shared Find-message handling. | Handle open and close actions in the void message dispatcher. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Keep shared viewer windows switchable with the host. | Owned windows remain above Salamander even when Always On Top is disabled. | https://github.com/KRtkovo-eu-AI/salamander/issues/866 | openrouter/openai/gpt-6-luna-pro |
 // | 2026-11-08 | Show shared WebView2 viewer windows in the Windows taskbar. | Owned top-level windows are omitted from the taskbar unless they opt in with WS_EX_APPWINDOW. |  | openai/gpt-5.6-luna-pro |
 // | 2026-11-07 | Open PrismSharp Find bar for F3 navigation. | F3 and Shift+F3 must reveal the search dialog before moving between matches. |  | openai/gpt-5.6-luna-pro |
 // | 2026-11-07 | Preserve hidden Find prefill across shared webview viewers. | Find-triggered viewers must carry the phrase without opening the dialog. | https://github.com/KRtkovo-eu-AI/salamander/issues/758 | openai/gpt-5.6-luna-pro |
 // | 2026-11-07 | Preserve the requested owner when creating and reusing native viewers. | Closing Prism/WebView2 must return activation to the window that opened the viewer. | https://github.com/KRtkovo-eu-AI/salamander/issues/757 | OpenAI GPT-5.6 Luna Pro |
 // | 2026-11-06 | Esc closes document Find bar without closing the viewer. | Mirror Prism: page owns Esc; salamander-close only when Find is closed. |  | Composer |
+// | 2026-11-26 | Close the viewer on Esc when no document Find bar is open. | Chromium's PDF viewer swallows Esc before it reaches the page, so Esc never closed the window unless Find was used first. |  | nvidia/nemotron-3.5-super-vl:free |
 // | 2026-11-06 | Move document Find bar 50px lower. | Keep clear of the JSON Viewer chrome at the top edge. |  | Composer |
 // | 2026-11-06 | Scroll document panels to the current Find match. | JSON Viewer uses nested overflow:auto; window.scrollTo left matches off-screen. |  | Composer |
 // | 2026-11-06 | Stop resetting Find to the first match on F3. | Re-injecting the Find script + duplicate findNext raced back to match 1. |  | Composer |
@@ -595,17 +600,82 @@ std::wstring DecodeText(const std::vector<unsigned char>& bytes)
     return result;
 }
 
+std::wstring UrlEncodePathSegment(const std::wstring& value);
+
+std::wstring EncodeFileUriPathSegments(const std::wstring& path, size_t firstSegment)
+{
+    std::wstring encoded;
+    size_t position = firstSegment;
+    while (position < path.size())
+    {
+        const size_t separator = path.find_first_of(L"\\/", position);
+        const size_t end = separator == std::wstring::npos ? path.size() : separator;
+        if (end > position)
+            encoded += UrlEncodePathSegment(path.substr(position, end - position));
+        if (separator == std::wstring::npos)
+            break;
+        encoded.push_back(L'/');
+        position = separator + 1;
+    }
+    return encoded;
+}
+
 std::wstring PathToFileUri(const std::wstring& path)
 {
-    DWORD chars = 0;
-    UrlCreateFromPathW(path.c_str(), nullptr, &chars, 0);
-    if (chars == 0)
+    if (path.empty())
         return L"";
-    std::wstring uri(chars, L'\0');
-    if (FAILED(UrlCreateFromPathW(path.c_str(), uri.data(), &chars, 0)))
-        return L"";
-    uri.resize(chars);
-    return uri;
+
+    std::wstring uriPath = path;
+    constexpr wchar_t kExtendedUncPrefix[] = L"\\\\?\\UNC\\";
+    if (_wcsnicmp(uriPath.c_str(), kExtendedUncPrefix, _countof(kExtendedUncPrefix) - 1) == 0)
+        uriPath = L"\\\\" + uriPath.substr(_countof(kExtendedUncPrefix) - 1);
+    else if (uriPath.compare(0, 4, L"\\\\?\\") == 0 &&
+             uriPath.size() >= 7 && uriPath[5] == L':')
+        uriPath.erase(0, 4);
+
+    // UrlCreateFromPathW rejects extended paths and limits its input to
+    // INTERNET_MAX_URL_LENGTH. Use it for the ordinary case, then build a
+    // dynamically sized URI for longer paths without a MAX_PATH buffer.
+    constexpr size_t kUrlCreateFromPathMaxPathLength = 2084;
+    if (uriPath.size() < kUrlCreateFromPathMaxPathLength)
+    {
+        DWORD chars = 0;
+        UrlCreateFromPathW(uriPath.c_str(), nullptr, &chars, 0);
+        if (chars != 0)
+        {
+            std::wstring uri(chars, L'\0');
+            if (SUCCEEDED(UrlCreateFromPathW(uriPath.c_str(), uri.data(), &chars, 0)))
+            {
+                uri.resize(chars);
+                return uri;
+            }
+        }
+    }
+
+    if (uriPath.size() >= 3 && uriPath[1] == L':' &&
+        (uriPath[2] == L'\\' || uriPath[2] == L'/'))
+    {
+        std::wstring uri = L"file:///";
+        uri.push_back(uriPath[0]);
+        uri += L":/";
+        uri += EncodeFileUriPathSegments(uriPath, 3);
+        return uri;
+    }
+
+    if (uriPath.size() > 2 && uriPath[0] == L'\\' && uriPath[1] == L'\\')
+    {
+        const size_t serverEnd = uriPath.find_first_of(L"\\/", 2);
+        if (serverEnd == std::wstring::npos || serverEnd == 2 || serverEnd + 1 >= uriPath.size())
+            return L"";
+
+        std::wstring uri = L"file://";
+        uri.append(uriPath, 2, serverEnd - 2);
+        uri.push_back(L'/');
+        uri += EncodeFileUriPathSegments(uriPath, serverEnd + 1);
+        return uri;
+    }
+
+    return L"";
 }
 
 std::string WideToUtf8(const std::wstring& value);
@@ -1521,15 +1591,14 @@ public:
         int width = (std::max)(parameters_->placement.right - parameters_->placement.left, 320L);
         int height = (std::max)(parameters_->placement.bottom - parameters_->placement.top, 240L);
         std::wstring title = WindowTitle();
-        // Keep the owner for activation and lifecycle coordination, but opt the
-        // owned top-level window into its own taskbar button.
+        // Keep this as an independent top-level window so the host can be raised
+        // above it. WS_EX_APPWINDOW gives it a separate taskbar button.
         const DWORD extendedStyle = WS_EX_APPWINDOW |
             (parameters_->alwaysOnTop ? WS_EX_TOPMOST : 0);
         window_ = CreateWindowExW(extendedStyle, className, title.c_str(),
                                   WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                   parameters_->placement.left, parameters_->placement.top, width, height,
-                                  IsWindow(parameters_->owner) ? parameters_->owner : nullptr,
-                                  nullptr, parameters_->module, this);
+                                  nullptr, nullptr, parameters_->module, this);
         if (window_ != nullptr)
         {
             creationComplete_ = true;
@@ -1581,10 +1650,6 @@ public:
         // Menus and labels must follow the new request, including font/locale.
         DestroyMenus();
         parameters_.swap(parameters);
-        SetWindowLongPtrW(window_, GWLP_HWNDPARENT,
-                          reinterpret_cast<LONG_PTR>(IsWindow(parameters_->owner)
-                                                         ? parameters_->owner
-                                                         : nullptr));
         ReadSettings();
         if (!CreateCustomMenuBar())
         {
@@ -1680,10 +1745,19 @@ private:
             gWindows.erase(found);
     }
 
+    void RestoreOwnerActivation()
+    {
+        const HWND owner = parameters_->owner;
+        if (!gShuttingDown.load() && IsWindow(owner) && IsWindowVisible(owner) &&
+            GetForegroundWindow() == window_)
+            SetForegroundWindow(owner);
+    }
+
     void CloseOrKeepReady()
     {
         if (idle_)
             return;
+        RestoreOwnerActivation();
         if (!gPrismKeepReady.load() || gShuttingDown.load() || gIdlePrismViewer != nullptr ||
             parameters_->kind != NativeViewerKind::PrismText ||
             !prismPageReady_ || !browserHealthy_ || loadProgress_ != 100 || !webView_ || !controller_)
@@ -2539,7 +2613,24 @@ private:
                         {
                             args->put_Handled(TRUE);
                             PostMessageW(viewerWindow, WM_CLOSE, 0, 0);
+                            return S_OK;
                         }
+                        // RenderDocument owns Esc through its page Find bar.  When the Find bar is
+                        // open, Esc closes it first (page-owned); only then does Esc close the
+                        // viewer.  When no Find bar is open, close the viewer directly so Esc
+                        // works even before Find was ever used, without stealing Esc from an
+                        // open Find bar.  Chromium's built-in PDF viewer swallows Esc before it
+                        // reaches the page DOM, so the page cannot be relied upon to close.
+                        if (self->parameters_->kind == NativeViewerKind::RenderDocument && self->findBarOpen_)
+                            return S_OK;
+                        if (self->parameters_->kind == NativeViewerKind::RenderDocument)
+                        {
+                            args->put_Handled(TRUE);
+                            PostMessageW(viewerWindow, WM_CLOSE, 0, 0);
+                            return S_OK;
+                        }
+                        // PrismText: Esc stays owned by the page (existing behavior).
+                        return S_OK;
                     }
                     else if (virtualKey == VK_F5)
                         command = IDM_NV_REFRESH;
@@ -3674,9 +3765,30 @@ private:
 
     void HandleFindMessage(const std::wstring& payload)
     {
+        if (payload == L"open")
+        {
+            findBarOpen_ = true;
+            return;
+        }
+        if (payload == L"close")
+        {
+            findBarOpen_ = false;
+            return;
+        }
+
         std::wstring action;
         if (!FindJsonString(payload, L"action", action))
             return;
+        if (action == L"open")
+        {
+            findBarOpen_ = true;
+            return;
+        }
+        if (action == L"close")
+        {
+            findBarOpen_ = false;
+            return;
+        }
         if (action == L"remember")
         {
             std::wstring query;
@@ -3816,6 +3928,7 @@ private:
         if (!webView_)
             return;
         SetLoadProgress(70);
+        findBarOpen_ = false;
         const std::wstring extension = ExtensionOf(parameters_->filePath);
         if (parameters_->kind == NativeViewerKind::PrismText)
         {
@@ -3832,6 +3945,24 @@ private:
             else
             {
                 StartPreparation(false);
+            }
+            return;
+        }
+
+        if (extension == L".pdf")
+        {
+            // WebView2 documents file URLs as the supported way to load local PDFs.
+            // Virtual-host folder mapping works for the other rendered formats but
+            // can fail with E_INVALIDARG in Chromium's built-in PDF viewer.
+            const std::wstring fileUri = PathToFileUri(parameters_->filePath);
+            if (fileUri.empty())
+                ShowError(parameters_->openFailed, E_INVALIDARG);
+            else
+            {
+                SetLoadProgress(80);
+                const HRESULT hr = webView_->Navigate(fileUri.c_str());
+                if (FAILED(hr))
+                    ShowError(parameters_->openFailed, hr);
             }
             return;
         }
@@ -4159,6 +4290,7 @@ private:
     bool prismPageReady_ = false;
     bool waitingForReusedDocument_ = false;
     bool idle_ = false;
+    bool findBarOpen_ = false;
     ULONGLONG idleExpires_ = 0;
     int loadProgress_ = 0;
     PreparationTarget* preparationTarget_ = nullptr;
