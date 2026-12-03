@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 # SPDX-License-Identifier: GPL-2.0-or-later
 # | Date | Summary | Reason | Ticket | Model |
+# | 2026-12-03 | Check the appended progress status setter. | Match the Same Files SDK suffix while keeping the released prefix checks. | #912 | GPT-6 (Codex) |
 # | 2026-12-03 | Keep the status-option method at the SDK tail. | The new progress option must not shift any existing plug-in vtable slot. | | openrouter/openai/gpt-6-luna-pro |
 # | 2026-12-03 | Expect the operation-progress methods after protected reads. | The copy dialog stays an appended SDK suffix and the elevated-read lock stays alive. | | Grok 4.7 |
 # | 2026-12-03 | Expect protected reads after the path-operation methods. | File locks and elevated reads stay an appended SDK suffix. | | Grok 4.7 |
@@ -67,8 +68,9 @@ def abi_check():
         for name, old in methods(previous).items():
             assert current.get(name, [])[:len(old)] == old, f"Integration SDK prefix changed: {reference}:{name}"
     general = current["CSalamanderGeneralAbstract"]
-    assert "CloseOperationProgress(void* session" in general[-2]
-    assert "OpenOperationProgressEx(const char* title" in general[-1]
+    assert "CloseOperationProgress(void* session" in general[-3]
+    assert "OpenOperationProgressEx(const char* title" in general[-2]
+    assert "UpdateOperationProgressStatus(void* session" in general[-1]
     assert any("CreateDirectoryPath(const wchar_t* path" in method for method in general)
     concrete = block(read("src/plugins.h"), "class CSalamanderGeneral :")
     names = lambda text: re.findall(r"\bWINAPI\s+(\w+)\s*\(", text)
@@ -94,7 +96,7 @@ def abi_check():
                       "ListDirectoryPage", "HashFileSha256", "OpenOperationProgress",
                       "UpdateOperationProgress", "OperationProgressPaused",
                       "OperationProgressCancelled", "CloseOperationProgress",
-                      "OpenOperationProgressEx"]
+                      "OpenOperationProgressEx", "UpdateOperationProgressStatus"]
     access = read("src/salamatrix_file_access.cpp")
     assert "static ElevatedReadState state" not in access
     assert "new (std::nothrow) ElevatedReadState" in access
