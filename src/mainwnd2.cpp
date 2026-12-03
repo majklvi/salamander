@@ -1,7 +1,17 @@
 // SPDX-FileCopyrightText: 2023 Open Salamander Authors
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
+// | 2026-12-02 | Persist the Change Drive block order. | Plugin items, Hot Paths, and WSL keep the arrangement chosen in Configuration. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-12-02 | Persist the interrupted-operation option. | An existing configuration keeps recovery off until the user enables it. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-12-02 | Queue operation recovery after the first visible frame. | The prompt appears over the main window instead of before it. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-12-02 | Persist the WSL Drive Bar option. | The checkbox survives a restart and defaults to hidden. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-11-28 | Persist project roots and Unicode workspace titles with every panel tab. | Restore navigation boundaries and names across restarts without narrowing long UTF-16 paths. | https://github.com/KRtkovo-eu-AI/salamander/issues/853 | openai/gpt-6-luna-pro |
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-11-26 | Save working directory histories in either scope. | Preserve shared visit order and closed-tab entries across a restart in per-tab mode. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Persist the working directory history icon color setting. | Restore the display preference from saved configurations. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Save and restore optional persistent tab GUIDs. | Retain working directory history attribution across restarts. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-15 | Explain protected panel startup fallback. | Document how the readable ancestor is selected without consent. | #731 | GPT-6 |
+// | 2026-11-10 | Restore protected saved panel paths to a readable ancestor. | Do not prompt for elevation while starting the application. | #731 | GPT-6.1 Sol |
 // | 2026-11-09 | Save and load the Change Drive block order. | Keep the chosen Plugin/Hot Paths ordering across restarts. | https://github.com/KRtkovo-eu-AI/salamander/issues/772 | GPT-6 (Codex) |
 // | 2026-11-09 | Load and save custom association handlers with the active configuration. | Resolve custom association IDs against the selected viewer/editor catalog after restart. | https://github.com/KRtkovo-eu-AI/salamander/issues/733 | GPT-6 (Codex) |
 // | 2026-11-08 | Register the complete canonical runtime adapter after archive setup. | Ensure staged canonical rows resolve against the final plugin and packer indexes. | https://github.com/KRtkovo-eu-AI/salamander/issues/733 | OpenAI GPT-5.6 Luna Pro |
@@ -33,6 +43,7 @@
 #include "tabwnd.h"
 #include "mainwnd.h"
 #include "configstorage.h"
+#include "common/widepath.h"
 #include "fileassoc.h"
 #include "fileassoclifecycle.h"
 #include "fileassocruntimeadapter.h"
@@ -945,6 +956,7 @@ BOOL MCDApplyConfigurationSelection(HWND parent, const CManageConfigsDialog& dlg
 // 117 = 5.0-samandarin-0.15
 // 118 = 5.0-samandarin-0.15.1
 // 119 = 5.0-samandarin-0.16
+// 120 = 5.0-samandarin-0.17
 //
 // When increasing configuration version, add one to THIS_CONFIG_VERSION
 //
@@ -952,7 +964,7 @@ BOOL MCDApplyConfigurationSelection(HWND parent, const CManageConfigsDialog& dlg
 // so that new plug-ins are auto-installed and the plugins.ver counter resets.
 //
 
-const DWORD THIS_CONFIG_VERSION = 119;
+const DWORD THIS_CONFIG_VERSION = 120;
 
 // Configuration roots for individual Open Salamander versions.
 // The root of the current (youngest) configuration is at index 0.
@@ -964,6 +976,7 @@ const DWORD THIS_CONFIG_VERSION = 119;
 // !!! Keep the corresponding lines in SalamanderConfigurationVersions up to date
 const char* SalamanderConfigurationRoots[SALCFG_ROOTS_COUNT + 1] =
     {
+        "Software\\Open Samandarin\\5.0-samandarin-0.17",
         "Software\\Open Samandarin\\5.0-samandarin-0.16",
         "Software\\Open Salamander Samandarin\\5.0-samandarin-0.16",
         "Software\\Open Salamander Samandarin\\5.0-samandarin-0.15.1",
@@ -1066,6 +1079,7 @@ const char* SalamanderConfigurationRoots[SALCFG_ROOTS_COUNT + 1] =
 };
 const char* SalamanderConfigurationVersions[SALCFG_ROOTS_COUNT] =
     {
+        "5.0 Samandarin 0.17",
         "5.0 Samandarin 0.16",
         "5.0 Samandarin 0.16",
         "5.0 Samandarin 0.15.1",
@@ -1212,7 +1226,11 @@ const char* PANEL_TABCOUNT_REG = "Tab Count";
 const char* PANEL_ACTIVETAB_REG = "Active Tab";
 const char* PANEL_TABCOLOR_REG = "Tab Color";
 const char* PANEL_TABPREFIX_REG = "Tab Prefix";
+const char* PANEL_TABPREFIXW_REG = "Tab Prefix UTF-16";
 const char* PANEL_TABLOCKED_REG = "Tab Locked";
+const char* PANEL_PROJECTROOT_REG = "Project Workspace Root";
+const char* PANEL_PROJECTRESTRICTED_REG = "Project Workspace Restricted";
+const char* PANEL_HISTORYTABID_REG = "History Tab ID";
 const char* DETACHED_TAB_PRESENT_REG = "Present";
 const char* DETACHED_TAB_SIDE_REG = "Original Side";
 const char* DETACHED_TAB_INDEX_REG = "Original Index";
@@ -1289,6 +1307,7 @@ const char* CONFIG_SORTDIRSBYEXT_REG = "Sort Dirs By Ext";
 const char* CONFIG_SAVEHISTORY_REG = "Save History";
 const char* CONFIG_SAVEWORKDIRS_REG = "Save Working Dirs";
 const char* CONFIG_WORKDIRS_HISTORY_SCOPE_REG = "Working Dirs History Scope";
+const char* CONFIG_WORKDIRS_COLORED_ICONS_REG = "Color Working Directory History Icons";
 const char* CONFIG_ENABLECMDLINEHISTORY_REG = "Enable CmdLine History";
 const char* CONFIG_SAVECMDLINEHISTORY_REG = "Save CmdLine History";
 const char* CONFIG_BACKSPACEACTION_REG = "Backspace Action";
@@ -1302,6 +1321,7 @@ const char* CONFIG_COPYMOVECONFLICTPREFERENCE_REG = "Copy Move Conflict Preferen
 const char* CONFIG_COPYMOVELASTCONFLICTMODE_REG = "Copy Move Last Conflict Mode";
 const char* CONFIG_COPYMOVESSDPARALLELFILES_REG = "Copy Move SSD Parallel Files";
 const char* CONFIG_COPYMOVENVMEPARALLELFILES_REG = "Copy Move NVMe Parallel Files";
+const char* CONFIG_OPERATIONJOURNAL_REG = "Operation Journal";
 const char* CONFIG_RELOAD_ENV_VARS_REG = "Reload Environment Variables";
 const char* CONFIG_PATH_AUTOCOMPLETE_REG = "Path Auto Complete";
 const char* CONFIG_CREATEDIR_AUTOCOMPLETE_REG = "Create Directory Auto Complete";
@@ -1358,6 +1378,8 @@ const char* CONFIG_CHD_SHOWANOTHER = "Change Drive Show Another";
 const char* CONFIG_CHD_SHOWCLOUDSTOR = "Change Drive Show Cloud Storages";
 const char* CONFIG_CHD_SHOWNET = "Change Drive Network";
 const char* CONFIG_CHD_HOTPATHSFIRST = "Change Drive Hot Paths First";
+const char* CONFIG_CHD_BLOCKORDER = "Change Drive Block Order";
+const char* CONFIG_CHD_SHOWWSLDRIVEBAR = "Change Drive Show WSL Drive Bar";
 const char* CONFIG_CURRRENTTIPINDEX = "Current Tip Index";
 const char* CONFIG_SEARCHFILECONTENT = "Search File Content";
 const char* CONFIG_FINDOPTIONS_REG = "Find Options";
@@ -2666,6 +2688,12 @@ static void SavePanelSettingsToKey(CFilesWindow* panel, HKEY key, BOOL useGenera
         lstrcpyn(path, panel->GetPath(), _countof(path));
     SetValue(key, PANEL_PATH_REG, REG_SZ, path, -1);
 
+    // The compatibility panel key stores the active tab's layout. Only the
+    // actual attached and detached tab keys store an identity.
+    const GUID& tabId = panel->GetHistoryTabId();
+    if (useGeneralPath && !IsEqualGUID(tabId, GUID{}))
+        SetValue(key, PANEL_HISTORYTABID_REG, REG_BINARY, &tabId, sizeof(tabId));
+
     value = panel->GetViewTemplateIndex();
     SetValue(key, PANEL_VIEW_REG, REG_DWORD, &value, sizeof(DWORD));
     value = panel->SortType;
@@ -2693,6 +2721,8 @@ static void SavePanelSettingsToKey(CFilesWindow* panel, HKEY key, BOOL useGenera
     if (panel->HasCustomTabPrefix())
     {
         const std::wstring& prefix = panel->GetCustomTabPrefix();
+        const DWORD wideBytes = static_cast<DWORD>((prefix.size() + 1) * sizeof(wchar_t));
+        SetValue(key, PANEL_TABPREFIXW_REG, REG_SZ, prefix.c_str(), wideBytes);
         int needed = WideCharToMultiByte(CP_ACP, 0, prefix.c_str(), -1, NULL, 0, NULL, NULL);
         if (needed > 0)
         {
@@ -2706,7 +2736,24 @@ static void SavePanelSettingsToKey(CFilesWindow* panel, HKEY key, BOOL useGenera
             DeleteValue(key, PANEL_TABPREFIX_REG);
     }
     else
+    {
         DeleteValue(key, PANEL_TABPREFIX_REG);
+        DeleteValue(key, PANEL_TABPREFIXW_REG);
+    }
+
+    if (panel->HasProjectWorkspace())
+    {
+        const std::wstring& root = panel->GetProjectWorkspaceRoot();
+        const DWORD rootBytes = static_cast<DWORD>((root.size() + 1) * sizeof(wchar_t));
+        SetValue(key, PANEL_PROJECTROOT_REG, REG_SZ, root.c_str(), rootBytes);
+        DWORD restricted = panel->IsProjectWorkspaceRestricted() ? 1 : 0;
+        SetValue(key, PANEL_PROJECTRESTRICTED_REG, REG_DWORD, &restricted, sizeof(restricted));
+    }
+    else
+    {
+        DeleteValue(key, PANEL_PROJECTROOT_REG);
+        DeleteValue(key, PANEL_PROJECTRESTRICTED_REG);
+    }
 
     if (panel->IsTabLocked())
     {
@@ -2801,8 +2848,26 @@ static void LoadPanelSettingsFromKey(CFilesWindow* panel, HKEY key, char* pathBu
     else
         panel->ClearCustomTabColor();
 
+    bool loadedWidePrefix = false;
+    DWORD widePrefixSize = 0;
+    if (GetSize(key, PANEL_TABPREFIXW_REG, REG_SZ, widePrefixSize) &&
+        widePrefixSize >= sizeof(wchar_t) && widePrefixSize % sizeof(wchar_t) == 0 &&
+        widePrefixSize <= 65536)
+    {
+        std::vector<wchar_t> buffer(widePrefixSize / sizeof(wchar_t) + 1, L'\0');
+        if (GetValue(key, PANEL_TABPREFIXW_REG, REG_SZ, buffer.data(), widePrefixSize))
+        {
+            buffer.back() = L'\0';
+            if (buffer[0] != 0)
+                panel->SetCustomTabPrefix(buffer.data());
+            else
+                panel->ClearCustomTabPrefix();
+            loadedWidePrefix = true;
+        }
+    }
+
     DWORD prefixSize = 0;
-    if (GetSize(key, PANEL_TABPREFIX_REG, REG_SZ, prefixSize) && prefixSize > 1)
+    if (!loadedWidePrefix && GetSize(key, PANEL_TABPREFIX_REG, REG_SZ, prefixSize) && prefixSize > 1)
     {
         std::vector<char> buffer(prefixSize);
         if (GetValue(key, PANEL_TABPREFIX_REG, REG_SZ, buffer.data(), prefixSize))
@@ -2829,7 +2894,7 @@ static void LoadPanelSettingsFromKey(CFilesWindow* panel, HKEY key, char* pathBu
         else
             panel->ClearCustomTabPrefix();
     }
-    else
+    else if (!loadedWidePrefix)
         panel->ClearCustomTabPrefix();
 
     DWORD lockedValue = 0;
@@ -2837,20 +2902,171 @@ static void LoadPanelSettingsFromKey(CFilesWindow* panel, HKEY key, char* pathBu
         panel->SetTabLocked(lockedValue != 0);
     else
         panel->SetTabLocked(false);
+
+    DWORD projectRootSize = 0;
+    bool loadedProjectWorkspace = false;
+    if (GetSize(key, PANEL_PROJECTROOT_REG, REG_SZ, projectRootSize) &&
+        projectRootSize >= sizeof(wchar_t) && projectRootSize % sizeof(wchar_t) == 0 &&
+        projectRootSize <= 65536)
+    {
+        std::vector<wchar_t> root(projectRootSize / sizeof(wchar_t) + 1, L'\0');
+        if (GetValue(key, PANEL_PROJECTROOT_REG, REG_SZ, root.data(), projectRootSize))
+        {
+            root.back() = L'\0';
+            if (root[0] != 0)
+            {
+                DWORD restrictedValue = 1;
+                GetValue(key, PANEL_PROJECTRESTRICTED_REG, REG_DWORD, &restrictedValue, sizeof(restrictedValue));
+                panel->SetProjectWorkspace(root.data(), restrictedValue != 0);
+                loadedProjectWorkspace = panel->HasProjectWorkspace();
+            }
+        }
+    }
+    if (!loadedProjectWorkspace)
+        panel->ClearProjectWorkspace();
 }
 
-static BOOL RestorePanelPathFromConfig(CMainWindow* mainWnd, CFilesWindow* panel, const char* path)
+static BOOL TryRestoreProjectWorkspaceRoot(CFilesWindow* panel)
+{
+    if (panel == NULL || !panel->HasProjectWorkspace())
+        return FALSE;
+
+    const auto rootPath = SalWideToMultiBytePath(panel->GetProjectWorkspaceRoot().c_str(), CP_UTF8);
+    BOOL restored = FALSE;
+    if (!rootPath.empty() && rootPath.size() < 32767)
+        restored = panel->ChangePathToDisk(panel->HWindow, rootPath.c_str(), -1, NULL,
+                                           NULL, TRUE, FALSE, TRUE, NULL, FALSE);
+    if (restored || panel->IsCurrentPathInProjectWorkspace())
+        return restored;
+
+    if (rootPath.empty() || rootPath.size() >= 32767)
+        return FALSE;
+
+    // A failed startup restore must not leave a stale listing from outside the
+    // workspace visible. Keep the root as the logical location until it can be read.
+    panel->UserWorkedOnThisPath = FALSE;
+    panel->CloseCurrentPath(panel->HWindow, FALSE, FALSE, FALSE, TRUE, FALSE);
+    panel->SetPanelType(ptDisk);
+    panel->SetPath(rootPath.c_str());
+    panel->NeedsRefreshOnActivation = TRUE;
+    panel->RefreshListBox(0, -1, -1, FALSE, FALSE);
+    panel->DirectoryLineSetText();
+    panel->UpdateDriveIcon(FALSE);
+    panel->RefreshHostedTreeViews();
+    return FALSE;
+}
+
+// A directory can allow metadata queries while denying enumeration. The saved
+// path is not consent to relaunch a broker, so test the actual list access.
+static BOOL RestoreDeniedSavedPanelPath(CFilesWindow* panel, const char* path)
+{
+    std::wstring candidate = SalPathRemoveExtendedPrefixW(
+        SalMultiByteToWidePath(path, IsValidPathUtf8Text(path) ? CP_UTF8 : CP_ACP).c_str());
+    const bool projectRestricted = panel->IsProjectWorkspaceRestricted();
+    if (candidate.size() < 3 || candidate[1] != L':' || candidate[2] != L'\\' ||
+        GetDriveTypeW(candidate.substr(0, 3).c_str()) != DRIVE_FIXED)
+        return FALSE;
+
+    if (projectRestricted && !panel->IsProjectWorkspacePathLexicallyInside(candidate.c_str()))
+        return FALSE;
+
+    while (candidate.size() > 3 && candidate.back() == L'\\')
+        candidate.pop_back();
+
+    bool denied = false;
+    for (;;)
+    {
+        std::wstring search = SalPathAddExtendedPrefixW(candidate.c_str());
+        if (search.back() != L'\\')
+            search += L'\\';
+        search += L'*';
+
+        WIN32_FIND_DATAW item;
+        const HANDLE listing = HANDLES_Q(FindFirstFileW(search.c_str(), &item));
+        DWORD error = ERROR_SUCCESS;
+        if (listing == INVALID_HANDLE_VALUE)
+            error = GetLastError();
+        else
+            HANDLES(FindClose(listing));
+
+        if (!denied && error != ERROR_ACCESS_DENIED)
+            return FALSE;
+        denied = true;
+
+        // Once a denial is observed, restore the nearest enumerable ancestor;
+        // an empty directory is also a usable saved-panel destination.
+        if (error == ERROR_SUCCESS || error == ERROR_FILE_NOT_FOUND)
+        {
+            const auto readable = SalWideToMultiBytePath(candidate.c_str(), CP_UTF8);
+            if (panel->ChangePathToDisk(panel->HWindow, readable.c_str(), -1, NULL,
+                                        NULL, TRUE, FALSE, FALSE, NULL, FALSE))
+                return TRUE;
+            break;
+        }
+        if (projectRestricted && panel->IsProjectWorkspaceRootPath(candidate.c_str()))
+            break;
+        if (candidate.size() == 3)
+            break;
+        const auto separator = candidate.rfind(L'\\');
+        candidate.resize(max(size_t{3}, separator));
+    }
+
+    if (projectRestricted)
+    {
+        TryRestoreProjectWorkspaceRoot(panel);
+        return TRUE;
+    }
+
+    panel->ChangeToFixedDrive(panel->HWindow);
+    return TRUE;
+}
+
+static BOOL RestorePanelPathFromConfig(CMainWindow* mainWnd, CFilesWindow* panel, const char* path,
+                                       BOOL useGeneralPath = TRUE)
 {
     if (panel == NULL)
         return FALSE;
     if (path == NULL || path[0] == 0)
     {
+        if (panel->IsProjectWorkspaceRestricted())
+        {
+            TryRestoreProjectWorkspaceRoot(panel);
+            if (mainWnd != NULL)
+                mainWnd->UpdatePanelTabTitle(panel);
+            return TRUE;
+        }
         if (mainWnd != NULL)
             mainWnd->UpdatePanelTabTitle(panel);
         return FALSE;
     }
 
-    if (panel->ChangeDirLite(path))
+    if (panel->IsProjectWorkspaceRestricted())
+    {
+        BOOL restored = RestoreDeniedSavedPanelPath(panel, path);
+        if (!restored)
+        {
+            const std::wstring requestedPath = SalMultiByteToWidePath(
+                path, IsValidPathUtf8Text(path) ? CP_UTF8 : CP_ACP);
+            if (!requestedPath.empty() && panel->IsProjectWorkspacePath(requestedPath.c_str()))
+            {
+                if (useGeneralPath)
+                    restored = panel->ChangeDirLite(path);
+                if (!restored && IsDiskOrUNCPath(path))
+                    restored = panel->ChangePathToDisk(panel->HWindow, path, -1, NULL,
+                                                       NULL, TRUE, FALSE, FALSE, NULL, FALSE);
+            }
+        }
+
+        if (!restored)
+            TryRestoreProjectWorkspaceRoot(panel);
+
+        if (mainWnd != NULL)
+            mainWnd->UpdatePanelTabTitle(panel);
+        return TRUE; // do not let startup recovery fall back outside the restricted workspace
+    }
+
+    if (RestoreDeniedSavedPanelPath(panel, path) ||
+        (useGeneralPath && panel->ChangeDirLite(path)))
     {
         if (mainWnd != NULL)
             mainWnd->UpdatePanelTabTitle(panel);
@@ -2859,14 +3075,13 @@ static BOOL RestorePanelPathFromConfig(CMainWindow* mainWnd, CFilesWindow* panel
 
     if (IsDiskOrUNCPath(path))
     {
-        char tmp[2 * MAX_PATH];
-        lstrcpyn(tmp, path, _countof(tmp));
+        std::string diskPath(path);
         BOOL tryNet = TRUE;
         DWORD err, lastErr;
         BOOL pathInvalid, cut;
-        if (SalCheckAndRestorePathWithCut(panel->HWindow, tmp, tryNet, err, lastErr, pathInvalid, cut, TRUE))
+        if (SalCheckAndRestorePathWithCut(panel->HWindow, diskPath.data(), tryNet, err, lastErr, pathInvalid, cut, TRUE))
         {
-            if (panel->ChangePathToDisk(panel->HWindow, tmp))
+            if (panel->ChangePathToDisk(panel->HWindow, diskPath.c_str()))
             {
                 if (mainWnd != NULL)
                     mainWnd->UpdatePanelTabTitle(panel);
@@ -3485,6 +3700,8 @@ void CMainWindow::SaveConfig(HWND parent, BOOL showConfigFileSaveError)
                 SetValue(actKey, CONFIG_SAVENAVIGATEDDIRS_REG, REG_DWORD, &Configuration.SaveNavigatedDirs, sizeof(DWORD));
                 SetValue(actKey, CONFIG_WORKDIRS_HISTORY_SCOPE_REG, REG_DWORD,
                          &Configuration.WorkDirsHistoryScope, sizeof(DWORD));
+                SetValue(actKey, CONFIG_WORKDIRS_COLORED_ICONS_REG, REG_DWORD,
+                         &Configuration.WorkDirHistoryColoredIcons, sizeof(DWORD));
                 SetValue(actKey, CONFIG_ENABLECMDLINEHISTORY_REG, REG_DWORD,
                          &Configuration.EnableCmdLineHistory, sizeof(DWORD));
                 SetValue(actKey, CONFIG_SAVECMDLINEHISTORY_REG, REG_DWORD,
@@ -3561,6 +3778,11 @@ void CMainWindow::SaveConfig(HWND parent, BOOL showConfigFileSaveError)
                          &Configuration.ChangeDriveShowNet, sizeof(DWORD));
                 SetValue(actKey, CONFIG_CHD_HOTPATHSFIRST, REG_DWORD,
                          &Configuration.ChangeDriveHotPathsFirst, sizeof(DWORD));
+                Configuration.NormalizeChangeDriveBlockOrder();
+                SetValue(actKey, CONFIG_CHD_BLOCKORDER, REG_SZ,
+                         Configuration.ChangeDriveBlockOrder, -1);
+                SetValue(actKey, CONFIG_CHD_SHOWWSLDRIVEBAR, REG_DWORD,
+                         &Configuration.ChangeDriveShowWslDriveBar, sizeof(DWORD));
                 SetValue(actKey, CONFIG_SEARCHFILECONTENT, REG_DWORD,
                          &Configuration.SearchFileContent, sizeof(DWORD));
                 SetValue(actKey, CONFIG_LASTPLUGINVER, REG_DWORD,
@@ -3586,6 +3808,8 @@ void CMainWindow::SaveConfig(HWND parent, BOOL showConfigFileSaveError)
                          &Configuration.CopyMoveSsdParallelFiles, sizeof(DWORD));
                 SetValue(actKey, CONFIG_COPYMOVENVMEPARALLELFILES_REG, REG_DWORD,
                          &Configuration.CopyMoveNvmeParallelFiles, sizeof(DWORD));
+                SetValue(actKey, CONFIG_OPERATIONJOURNAL_REG, REG_DWORD,
+                         &Configuration.OperationJournal, sizeof(DWORD));
                 SetValue(actKey, CONFIG_RELOAD_ENV_VARS_REG, REG_DWORD,
                          &Configuration.ReloadEnvVariables, sizeof(DWORD));
                 SetValue(actKey, CONFIG_PATH_AUTOCOMPLETE_REG, REG_DWORD,
@@ -3924,12 +4148,7 @@ void CMainWindow::SaveConfig(HWND parent, BOOL showConfigFileSaveError)
                             TAG_HISTORY_SIZE, !Configuration.SaveHistory);
 
                 if (DirHistory != NULL)
-                {
-                    if (UsingSharedWorkDirHistory())
-                        DirHistory->SaveToRegistry(actKey, CONFIG_WORKDIRSHISTORY_REG, !Configuration.SaveWorkDirs);
-                    else
-                        DirHistory->SaveToRegistry(actKey, CONFIG_WORKDIRSHISTORY_REG, TRUE);
-                }
+                    DirHistory->SaveToRegistry(actKey, CONFIG_WORKDIRSHISTORY_REG, !Configuration.SaveWorkDirs);
 
                 if (GlobalSaveWaitWindow == NULL)
                     analysing.SetProgressPos(++savingProgress); // 6
@@ -4255,6 +4474,15 @@ void CMainWindow::SaveConfig(HWND parent, BOOL showConfigFileSaveError)
     }
 }
 
+void CMainWindow::LoadPanelTabHistoryId(CFilesWindow* panel, HKEY key)
+{
+    GUID tabId = {};
+    DWORD size = 0;
+    if (GetValueAux(NULL, key, PANEL_HISTORYTABID_REG, REG_BINARY, &tabId, sizeof(tabId), TRUE) &&
+        GetSize(key, PANEL_HISTORYTABID_REG, REG_BINARY, size) && size == sizeof(tabId))
+        RestorePanelTabHistoryId(panel, tabId);
+}
+
 void CMainWindow::LoadPanelConfig(char* panelPath, CPanelSide side, HKEY hSalamander, const char* reg)
 {
     if (panelPath != NULL)
@@ -4389,6 +4617,7 @@ void CMainWindow::LoadPanelConfig(char* panelPath, CPanelSide side, HKEY hSalama
         HKEY tabKey;
         if (OpenKey(actKey, tabKeyName, tabKey))
         {
+            LoadPanelTabHistoryId(panel, tabKey);
             LoadPanelSettingsFromKey(panel, tabKey, path, _countof(path));
             if (Configuration.SaveHistory && Configuration.SaveNavigatedDirs)
                 panel->PathHistory->LoadFromRegistry(tabKey, CONFIG_NAVIGATEDDIRSHISTORY_REG, TRUE);
@@ -4429,8 +4658,20 @@ void CMainWindow::LoadPanelConfig(char* panelPath, CPanelSide side, HKEY hSalama
         {
             // Hidden tabs do not need a directory listing during startup. Remember their disk path
             // cheaply and let SwitchPanelTab load the listing when the user first activates them.
+            const char* startupPath = path;
+            std::string projectRootPath;
+            if (panel->IsProjectWorkspaceRestricted())
+            {
+                const std::wstring savedPath = SalMultiByteToWidePath(
+                    path, IsValidPathUtf8Text(path) ? CP_UTF8 : CP_ACP);
+                if (savedPath.empty() || !panel->IsProjectWorkspacePath(savedPath.c_str()))
+                {
+                    projectRootPath = SalWideToMultiBytePath(panel->GetProjectWorkspaceRoot().c_str(), CP_UTF8);
+                    startupPath = projectRootPath.c_str();
+                }
+            }
             panel->SetPanelType(ptDisk);
-            panel->SetPath(path);
+            panel->SetPath(startupPath);
             panel->NeedsRefreshOnActivation = TRUE;
             UpdatePanelTabTitle(panel);
             restored = TRUE;
@@ -4543,6 +4784,7 @@ void CMainWindow::LoadDetachedTabConfig(HKEY hSalamander)
         }
 
         std::vector<char> path(2 * SAL_MAX_PATH);
+        LoadPanelTabHistoryId(panel, tabKey);
         LoadPanelSettingsFromKey(panel, tabKey, path.data(), (int)path.size());
         if (Configuration.SaveHistory && Configuration.SaveNavigatedDirs)
             panel->PathHistory->LoadFromRegistry(tabKey, CONFIG_NAVIGATEDDIRSHISTORY_REG, TRUE);
@@ -5518,6 +5760,7 @@ BOOL CMainWindow::LoadConfig(BOOL importingOldConfig, const CCommandLineParams* 
 
         DWORD cmdLine = 0, cmdLineFocus = 0;
         DWORD rightPanelFocused = FALSE;
+        BOOL restoreLegacySharedHistory = FALSE;
         if (OpenKey(salamander, SALAMANDER_CONFIG_REG, actKey))
         {
             if (importingOldConfig)
@@ -5669,6 +5912,10 @@ BOOL CMainWindow::LoadConfig(BOOL importingOldConfig, const CCommandLineParams* 
             }
             else
                 Configuration.WorkDirsHistoryScope = wdhsShared;
+            DWORD coloredHistoryIcons = TRUE;
+            Configuration.WorkDirHistoryColoredIcons =
+                !GetValue(actKey, CONFIG_WORKDIRS_COLORED_ICONS_REG, REG_DWORD,
+                          &coloredHistoryIcons, sizeof(coloredHistoryIcons)) || coloredHistoryIcons != FALSE;
             GetValue(actKey, CONFIG_ENABLECMDLINEHISTORY_REG, REG_DWORD,
                      &Configuration.EnableCmdLineHistory, sizeof(DWORD));
             GetValue(actKey, CONFIG_SAVECMDLINEHISTORY_REG, REG_DWORD,
@@ -5773,10 +6020,18 @@ BOOL CMainWindow::LoadConfig(BOOL importingOldConfig, const CCommandLineParams* 
                      &Configuration.ChangeDriveShowAnother, sizeof(DWORD));
             GetValue(actKey, CONFIG_CHD_SHOWNET, REG_DWORD,
                      &Configuration.ChangeDriveShowNet, sizeof(DWORD));
+            GetValue(actKey, CONFIG_CHD_SHOWWSLDRIVEBAR, REG_DWORD,
+                     &Configuration.ChangeDriveShowWslDriveBar, sizeof(DWORD));
             GetValue(actKey, CONFIG_CHD_HOTPATHSFIRST, REG_DWORD,
                      &Configuration.ChangeDriveHotPathsFirst, sizeof(DWORD));
             if (Configuration.ChangeDriveHotPathsFirst != FALSE && Configuration.ChangeDriveHotPathsFirst != TRUE)
                 Configuration.ChangeDriveHotPathsFirst = FALSE;
+            if (Configuration.ChangeDriveShowWslDriveBar != FALSE && Configuration.ChangeDriveShowWslDriveBar != TRUE)
+                Configuration.ChangeDriveShowWslDriveBar = FALSE;
+            Configuration.ChangeDriveBlockOrder[0] = 0;
+            GetValue(actKey, CONFIG_CHD_BLOCKORDER, REG_SZ,
+                     Configuration.ChangeDriveBlockOrder, sizeof(Configuration.ChangeDriveBlockOrder));
+            Configuration.NormalizeChangeDriveBlockOrder();
             GetValue(actKey, CONFIG_SEARCHFILECONTENT, REG_DWORD,
                      &Configuration.SearchFileContent, sizeof(DWORD));
             GetValue(actKey, CONFIG_LASTPLUGINVER, REG_DWORD,
@@ -5835,6 +6090,9 @@ BOOL CMainWindow::LoadConfig(BOOL importingOldConfig, const CCommandLineParams* 
                      &Configuration.CopyMoveNvmeParallelFiles, sizeof(DWORD));
             if (Configuration.CopyMoveNvmeParallelFiles < 1 || Configuration.CopyMoveNvmeParallelFiles > 8)
                 Configuration.CopyMoveNvmeParallelFiles = 4;
+            if (!GetValue(actKey, CONFIG_OPERATIONJOURNAL_REG, REG_DWORD,
+                          &Configuration.OperationJournal, sizeof(DWORD)))
+                Configuration.OperationJournal = FALSE;
             GetValue(actKey, CONFIG_RELOAD_ENV_VARS_REG, REG_DWORD,
                      &Configuration.ReloadEnvVariables, sizeof(DWORD));
             GetValue(actKey, CONFIG_PATH_AUTOCOMPLETE_REG, REG_DWORD,
@@ -6357,12 +6615,14 @@ BOOL CMainWindow::LoadConfig(BOOL importingOldConfig, const CCommandLineParams* 
             LoadHistory(actKey, CONFIG_TAGHISTORY_REG, Configuration.TagHistory, TAG_HISTORY_SIZE);
             if (DirHistory != NULL)
             {
-                if (UsingSharedWorkDirHistory())
-                    DirHistory->LoadFromRegistry(actKey, CONFIG_WORKDIRSHISTORY_REG);
+                if (Configuration.SaveWorkDirs)
+                {
+                    const BOOL sharedHistoryStored = DirHistory->LoadFromRegistry(actKey, CONFIG_WORKDIRSHISTORY_REG);
+                    restoreLegacySharedHistory = !sharedHistoryStored && !UsingSharedWorkDirHistory();
+                }
                 else
                     DirHistory->ClearHistory();
             }
-            UpdateAllDirectoryLineHistoryStates();
 
             if (OpenKey(actKey, CONFIG_COPYMOVEOPTIONS_REG, actSubKey))
             {
@@ -6492,8 +6752,9 @@ BOOL CMainWindow::LoadConfig(BOOL importingOldConfig, const CCommandLineParams* 
         LoadPanelConfig(rightPanelPath, cpsRight, salamander, SALAMANDER_RIGHTP_REG);
         LoadDetachedTabConfig(salamander);
         RestoringPanelPaths = FALSE;
-        if (Configuration.WorkDirsHistoryScope == wdhsPerTab)
-            RebuildSharedDirHistoryFromPanels();
+        if (restoreLegacySharedHistory)
+            RestoreLegacySharedDirHistoryFromPanels();
+        UpdateAllDirectoryLineHistoryStates();
 
         CloseKey(salamander);
         salamander = NULL;
@@ -6706,31 +6967,21 @@ BOOL CMainWindow::LoadConfig(BOOL importingOldConfig, const CCommandLineParams* 
         if (rightPanelPathSet)
             RightPanel->RefreshVisibleItemsArray();
 
-        // leftPanelPath and rightPanelPath are only disk paths; we don't store archives or FS paths
-        DWORD err, lastErr;
-        BOOL pathInvalid, cut;
-        BOOL tryNet = TRUE;
+        // The legacy settings only store disk paths.
         if (!leftPanelPathSet && !PanelConfigPathsRestoredLeft)
         {
-            if (SalCheckAndRestorePathWithCut(LeftPanel->HWindow, leftPanelPath, tryNet,
-                                              err, lastErr, pathInvalid, cut, TRUE))
-            {
-                LeftPanel->ChangePathToDisk(LeftPanel->HWindow, leftPanelPath);
-            }
+            if (leftPanelPath[0] != 0 || LeftPanel->IsProjectWorkspaceRestricted())
+                RestorePanelPathFromConfig(this, LeftPanel, leftPanelPath, FALSE);
             else
                 LeftPanel->ChangeToRescuePathOrFixedDrive(LeftPanel->HWindow);
             LeftPanel->RefreshVisibleItemsArray(); // see comment "RefreshVisibleItemsArray" above
         }
         UpdateWindow(LeftPanel->HWindow); // ensures dir/info line is drawn immediately after the panel content
 
-        tryNet = TRUE;
         if (!rightPanelPathSet && !PanelConfigPathsRestoredRight)
         {
-            if (SalCheckAndRestorePathWithCut(RightPanel->HWindow, rightPanelPath, tryNet,
-                                              err, lastErr, pathInvalid, cut, TRUE))
-            {
-                RightPanel->ChangePathToDisk(RightPanel->HWindow, rightPanelPath);
-            }
+            if (rightPanelPath[0] != 0 || RightPanel->IsProjectWorkspaceRestricted())
+                RestorePanelPathFromConfig(this, RightPanel, rightPanelPath, FALSE);
             else
                 RightPanel->ChangeToRescuePathOrFixedDrive(RightPanel->HWindow);
             RightPanel->RefreshVisibleItemsArray(); // see comment "RefreshVisibleItemsArray" above
@@ -6836,4 +7087,5 @@ void CMainWindow::FinishStartupWindowReveal()
     }
 
     SplashScreenCloseIfExist();
+    PostMessage(HWindow, WM_USER_OPERATIONRECOVERY, 0, 0);
 }

@@ -5,9 +5,9 @@ VERSION,"0,11,0,197"
 
 [TRANSLATION]
 LANGID,1049
-AUTHOR,"KRtekTM"
+AUTHOR,"KRtekTM, Open Samandarin Authors"
 WEB,"open.samandarin.net"
-COMMENT,"automatic translate with gpt-5.4-nano"
+COMMENT,"russian (automatic AI translation)"
 
 [STRINGTABLE 0]
 46,1,"Уведомитель обновлений Samandarin"
@@ -17,9 +17,9 @@ COMMENT,"automatic translate with gpt-5.4-nano"
 48,1,"Проверяет выпуски GitHub и предлагает открыть последнюю сборку Samandarin."
 49,1,"open.samandarin.netdownload"
 50,1,"Проверить обновления сейчас"
-51,1,"Неожиданное управляемое исключение:"
-52,1,"Не удалось инициализировать управляемый помощник Samandarin.\nПроверьте, что Samandarin.Managed.dll расположен рядом с плагином."
-53,1,"Не удалось выполнить проверку управляемого обновления."
+51,1,"Неожиданная ошибка нативного средства обновления:"
+52,1,"Не удалось инициализировать нативное средство обновления Samandarin."
+53,1,"Не удалось запустить проверку обновлений."
 54,1,"Неизвестная команда."
 55,1,"Доступна более новая сборка Samandarin."
 56,1,"Текущая версия: {0}"

@@ -2,6 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-02 | Convert path lists inside the package manager. | The wide conversion helper is private, so the host dispatch calls it directly. | https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+// | 2026-12-02 | Dispatch explicit path operations and native icon lookup. | Extensions can copy, move, delete, rename, create directories, and request PNG icons by path. | https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+// | 2026-11-27 | Preserve extension dropdowns in Change Drive. | Keep package commands grouped like Extension Bar while retaining every unique action. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Add a real icon-bearing Change Drive submenu. | The existing context menu is separate; the cascade must union plugin-menu and Extension Bar actions. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Use supported flags when tracking extension menus. | Salamander's popup defaults are already left/top aligned; the old no-op constants are not defined by the GUI API. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-26 | Salamatrix Change Drive item offers all extension commands. | Right-clicking the Salamatrix Framework drive shows a submenu with the union of its pluginbar button items and the extension bar items, deduplicated by command id. |  | nvidia/nemotron-3.5-super-vl:free |
 // | 2026-11-07 | Forward Find phrase and flags through Salamatrix viewer invocations. | Webview viewers must prefill Find when opened from the Find window. | https://github.com/KRtkovo-eu-AI/salamander/issues/758 | openai/gpt-5.6-luna-pro |
 // | 2026-11-07 | Use the active Salamatrix window as the owner for host UI. | Extension confirmation dialogs must stay in front of the extension window instead of activating the main window. | https://github.com/KRtkovo-eu-AI/salamander/issues/757 | OpenAI GPT-5.6 Luna Pro |
 // | 2026-11-05 | Rasterize Salamatrix FS SVG icons at 16/32/48. | Thumbnail/Tiles views requested SALICONSIZE_48 but icons were forced to 16px. | | Composer |
@@ -231,6 +237,8 @@ static const char* RuntimeCapabilityForMethod(const std::string& method)
         return "ai";
     if (StartsWith(method, "salamander.commands."))
         return "commands";
+    if (StartsWith(method, "salamander.icons."))
+        return "icons";
     if (StartsWith(method, "salamander.fileOperations."))
         return "file-operations";
     if (StartsWith(method, "salamander.storage."))
@@ -2592,10 +2600,114 @@ public:
     }
     virtual void WINAPI ExecuteChangeDriveMenuItem(int panel)
     { int failReason = 0; SalamanderGeneral->ChangePanelPathToPluginFS(panel, SalamatrixFSName, "", &failReason); }
+    virtual BOOL WINAPI BuildChangeDriveMenu(
+        CGUIMenuPopupAbstract* menu, DWORD eventMask, int iconSize,
+        HIMAGELIST* imageList, HIMAGELIST* hotImageList)
+    {
+        return Owner != NULL && Owner->BuildChangeDriveMenu(
+                                    menu, eventMask, iconSize,
+                                    imageList, hotImageList);
+    }
     virtual BOOL WINAPI ChangeDriveMenuItemContextMenu(HWND parent, int panel, int x, int y, CPluginFSInterfaceAbstract* pluginFS, const char* pluginFSName, int pluginFSNameIndex, BOOL isDetachedFS, BOOL& refreshMenu, BOOL& closeMenu, int& postCmd, void*& postCmdParam)
-    { UNREFERENCED_PARAMETER(parent); UNREFERENCED_PARAMETER(panel); UNREFERENCED_PARAMETER(x); UNREFERENCED_PARAMETER(y); UNREFERENCED_PARAMETER(pluginFS); UNREFERENCED_PARAMETER(pluginFSName); UNREFERENCED_PARAMETER(pluginFSNameIndex); UNREFERENCED_PARAMETER(isDetachedFS); UNREFERENCED_PARAMETER(refreshMenu); UNREFERENCED_PARAMETER(closeMenu); UNREFERENCED_PARAMETER(postCmd); UNREFERENCED_PARAMETER(postCmdParam); return FALSE; }
+    {
+        UNREFERENCED_PARAMETER(panel);
+        UNREFERENCED_PARAMETER(pluginFS);
+        UNREFERENCED_PARAMETER(pluginFSName);
+        UNREFERENCED_PARAMETER(pluginFSNameIndex);
+        UNREFERENCED_PARAMETER(isDetachedFS);
+        refreshMenu = FALSE;
+        closeMenu = FALSE;
+        postCmd = 0;
+        postCmdParam = NULL;
+        if (Owner == NULL || SalamanderGUI == NULL || parent == NULL)
+            return FALSE;
+        // Offer the union of the Salamatrix pluginbar (toolbar) button items and
+        // the extension-bar/menu items, deduplicated by command id so an
+        // extension exposed in both places appears only once.
+        struct Entry
+        {
+            int Id;
+            const char* Title;
+            const char* Handler;
+            BOOL Enabled;
+        };
+        std::vector<Entry> entries;
+        for (size_t p = 0; p < Owner->Packages.size(); ++p)
+        {
+            Package* package = Owner->Packages[p];
+            if (package == NULL || !package->RuntimeUsable)
+                continue;
+            for (size_t c = 0; c < package->Manifest.Commands.size(); ++c)
+            {
+                const CExtensionManifestCommand& command = package->Manifest.Commands[c];
+                if (!command.Visible ||
+                    (!command.Toolbar && command.Menu == "none"))
+                    continue;
+                int id = static_cast<int>(package->CommandIds[c]);
+                bool duplicate = false;
+                for (size_t k = 0; k < entries.size(); ++k)
+                {
+                    if (entries[k].Id == id)
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate || command.Title.empty())
+                    continue;
+                entries.push_back(Entry{id, command.Title.c_str(), command.Handler.c_str(), command.Enabled});
+            }
+        }
+        if (entries.empty())
+            return FALSE;
+        CGUIMenuPopupAbstract* popup = SalamanderGUI->CreateMenuPopup();
+        if (popup == NULL)
+            return FALSE;
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            MENU_ITEM_INFO mii = {};
+            mii.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID;
+            mii.Type = MENU_TYPE_STRING;
+            mii.ID = entries[i].Id;
+            mii.String = const_cast<char*>(entries[i].Title);
+            mii.State = entries[i].Enabled ? 0 : MENU_STATE_GRAYED;
+            mii.SkillLevel = MENU_LEVEL_BEGINNER;
+            popup->InsertItem(static_cast<DWORD>(i), TRUE, &mii);
+        }
+        DWORD selected = popup->Track(MENU_TRACK_RETURNCMD, x, y, parent, NULL);
+        SalamanderGUI->DestroyMenuPopup(popup);
+        if (selected != 0)
+        {
+            closeMenu = TRUE;
+            postCmd = static_cast<int>(selected);
+            return TRUE;
+        }
+        return FALSE;
+    }
     virtual void WINAPI ExecuteChangeDrivePostCommand(int panel, int postCmd, void* postCmdParam)
-    { UNREFERENCED_PARAMETER(panel); UNREFERENCED_PARAMETER(postCmd); UNREFERENCED_PARAMETER(postCmdParam); }
+    {
+        UNREFERENCED_PARAMETER(panel);
+        UNREFERENCED_PARAMETER(postCmdParam);
+        if (Owner == NULL)
+            return;
+        for (size_t p = 0; p < Owner->Packages.size(); ++p)
+        {
+            Package* package = Owner->Packages[p];
+            if (package == NULL || !package->RuntimeUsable)
+                continue;
+            for (size_t c = 0; c < package->CommandIds.size(); ++c)
+            {
+                if (package->CommandIds[c] == postCmd && c < package->Manifest.Commands.size())
+                {
+                    const CExtensionManifestCommand& command = package->Manifest.Commands[c];
+                    if (!command.Enabled)
+                        return;
+                    Owner->ExecuteCommand(package, NULL, command.Id.c_str(), command.Handler.c_str(), NULL);
+                    return;
+                }
+            }
+        }
+    }
     virtual void WINAPI ExecuteOnFS(int panel, CPluginFSInterfaceAbstract* pluginFS, const char* pluginFSName, int pluginFSNameIndex, CFileData& file, int isDir)
     {
         UNREFERENCED_PARAMETER(pluginFSNameIndex);
@@ -5015,6 +5127,89 @@ BOOL WINAPI PackageManager::RuntimeEventCallback(
         frame.c_str(), static_cast<DWORD>(frame.size()));
 }
 
+static void SkipJsonSpace(const std::string& text, size_t* position)
+{
+    while (*position < text.size() &&
+           (text[*position] == ' ' || text[*position] == '\t' ||
+            text[*position] == '\r' || text[*position] == '\n'))
+        ++(*position);
+}
+
+static BOOL CollectUtf8Values(const char* payload, const char* arrayName,
+                              const char* singleName, int limit,
+                              std::vector<std::string>* values, BOOL* tooMany)
+{
+    if (values == NULL || tooMany == NULL)
+        return FALSE;
+    values->clear();
+    *tooMany = FALSE;
+    std::string raw;
+    if (!Runtime::Protocol::Json::FindRawMember(payload, arrayName, &raw) &&
+        (singleName == NULL ||
+         !Runtime::Protocol::Json::FindRawMember(payload, singleName, &raw)))
+        return FALSE;
+    size_t position = 0;
+    SkipJsonSpace(raw, &position);
+    if (position < raw.size() && raw[position] == '"')
+    {
+        std::string value;
+        if (!Runtime::Protocol::Json::ReadString(raw, &position, &value) || value.empty())
+            return FALSE;
+        values->push_back(value);
+        return TRUE;
+    }
+    if (position >= raw.size() || raw[position] != '[')
+        return FALSE;
+    ++position;
+    SkipJsonSpace(raw, &position);
+    if (position < raw.size() && raw[position] == ']')
+        return FALSE;
+    while (position < raw.size())
+    {
+        SkipJsonSpace(raw, &position);
+        std::string value;
+        if (position >= raw.size() || raw[position] != '"' ||
+            !Runtime::Protocol::Json::ReadString(raw, &position, &value) ||
+            value.empty())
+            return FALSE;
+        values->push_back(value);
+        if (static_cast<int>(values->size()) > limit)
+        {
+            *tooMany = TRUE;
+            return FALSE;
+        }
+        SkipJsonSpace(raw, &position);
+        if (position < raw.size() && raw[position] == ',')
+        {
+            ++position;
+            continue;
+        }
+        return position < raw.size() && raw[position] == ']';
+    }
+    return FALSE;
+}
+
+static const char* PathOperationName(int code)
+{
+    if (code == SAL_PATHOP_OK)
+        return "ok";
+    if (code == SAL_PATHOP_CANCEL)
+        return "cancel";
+    if (code == SAL_PATHOP_NOT_AVAILABLE)
+        return "not_available";
+    return "error";
+}
+
+static std::string PathOperationJson(const CSalamanderPathOperationResult& operation)
+{
+    return std::string("{\"ok\":") +
+           (operation.Code == SAL_PATHOP_OK ? "true" : "false") +
+           ",\"result\":\"" + PathOperationName(operation.Code) +
+           "\",\"started\":" + (operation.Started ? "true" : "false") +
+           ",\"accepted\":" + std::to_string(operation.Accepted) +
+           ",\"rejected\":" + std::to_string(operation.Rejected) + "}";
+}
+
 BOOL WINAPI PackageManager::HostDispatch(
     void* context, Runtime::Protocol::MessageType type, ULONGLONG requestId,
     const char* payloadJson, char* resultJson, DWORD resultCapacity, DWORD* resultLength)
@@ -5030,7 +5225,7 @@ BOOL WINAPI PackageManager::HostDispatch(
     PackageManager* owner = package->Owner;
     if (type == Runtime::Protocol::MessageHello)
         return CopyResult(
-            "{\"ok\":true,\"protocol\":1,\"services\":[\"commands\",\"fileOperations\",\"fileSystem\",\"sides\",\"storage\",\"ui\",\"events\",\"runtimes\"]}",
+            "{\"ok\":true,\"protocol\":1,\"services\":[\"commands\",\"fileOperations\",\"icons\",\"fileSystem\",\"sides\",\"storage\",\"ui\",\"events\",\"runtimes\"]}",
             resultJson, resultCapacity, resultLength);
     if (type != Runtime::Protocol::MessageCall)
         return FALSE;
@@ -5063,7 +5258,12 @@ BOOL WINAPI PackageManager::HostDispatch(
             method == "salamander.ui.fileProperties" ||
             method == "salamander.ui.messageBox" ||
             method == "salamander.ui.pickFile" ||
-            method == "salamander.ui.pickFolder";
+            method == "salamander.ui.pickFolder" ||
+            method == "salamander.fileOperations.copyPaths" ||
+            method == "salamander.fileOperations.movePaths" ||
+            method == "salamander.fileOperations.deletePaths" ||
+            method == "salamander.fileOperations.renamePath" ||
+            method == "salamander.fileOperations.createDirectoryPath";
         return owner->General->InvokeOnMainThread(
             HostDispatchOnMainThread, &call,
             interactiveModalCall ? INFINITE : 120000);
@@ -5580,6 +5780,160 @@ BOOL WINAPI PackageManager::HostDispatch(
         return CopyResult(
             "{\"ok\":true,\"updated\":true}",
             resultJson, resultCapacity, resultLength);
+    }
+    if (method == "salamander.icons.lookup")
+    {
+        if (owner->General == NULL)
+            return CopyResult(
+                "{\"ok\":false,\"error\":\"not_available\",\"result\":\"not_available\"}",
+                resultJson, resultCapacity, resultLength);
+        std::vector<std::string> paths;
+        BOOL tooMany = FALSE;
+        if (!CollectUtf8Values(payloadJson, "paths", "path", 16, &paths, &tooMany))
+        {
+            return CopyResult(
+                tooMany
+                    ? "{\"ok\":false,\"error\":\"icon batch is limited to 16 paths\",\"result\":\"error\"}"
+                    : "{\"ok\":false,\"error\":\"paths are required\",\"result\":\"error\"}",
+                resultJson, resultCapacity, resultLength);
+        }
+        int size = 16;
+        Runtime::Protocol::Json::FindIntegerMember(payloadJson, "size", &size);
+        if (size != 16 && size != 32 && size != 48)
+            size = 16;
+        BOOL fallback = TRUE;
+        BOOL directory = FALSE;
+        Runtime::Protocol::Json::FindBoolMember(payloadJson, "fallback", &fallback);
+        Runtime::Protocol::Json::FindBoolMember(payloadJson, "directory", &directory);
+        std::string response = "{\"ok\":true,\"icons\":[";
+        for (size_t index = 0; index < paths.size(); ++index)
+        {
+            BYTE* png = NULL;
+            DWORD pngSize = 0;
+            int width = 0;
+            int height = 0;
+            BOOL usedFallback = FALSE;
+            const BOOL found = owner->General->LookupFileIconPng(
+                paths[index].c_str(), size, fallback, directory,
+                &png, &pngSize, &width, &height, &usedFallback);
+            if (index != 0)
+                response += ",";
+            response += std::string("{\"path\":\"") + JsonEscape(paths[index].c_str()) +
+                        "\",\"ok\":" + (found && png != NULL ? "true" : "false");
+            if (found && png != NULL && pngSize > 0)
+            {
+                std::vector<unsigned char> bytes(png, png + pngSize);
+                response += std::string(",\"png\":\"") + Base64Encode(bytes) +
+                            "\",\"width\":" + std::to_string(width) +
+                            ",\"height\":" + std::to_string(height) +
+                            ",\"fallback\":" + (usedFallback ? "true" : "false");
+            }
+            response += "}";
+            if (png != NULL)
+                free(png);
+        }
+        response += "]}";
+        return CopyResult(response, resultJson, resultCapacity, resultLength);
+    }
+    if (method == "salamander.fileOperations.copyPaths" ||
+        method == "salamander.fileOperations.movePaths" ||
+        method == "salamander.fileOperations.deletePaths" ||
+        method == "salamander.fileOperations.renamePath" ||
+        method == "salamander.fileOperations.createDirectoryPath")
+    {
+        if (owner->General == NULL)
+            return CopyResult(
+                "{\"ok\":false,\"result\":\"not_available\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        std::vector<std::string> utf8Paths;
+        BOOL tooMany = FALSE;
+        if (!CollectUtf8Values(payloadJson, "paths", "path", 1024, &utf8Paths, &tooMany))
+        {
+            return CopyResult(
+                tooMany
+                    ? "{\"ok\":false,\"result\":\"error\",\"error\":\"path list is limited to 1024 paths\",\"started\":false,\"accepted\":0,\"rejected\":0}"
+                    : "{\"ok\":false,\"result\":\"error\",\"error\":\"paths are required\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        }
+        std::vector<std::wstring> widePaths;
+        widePaths.reserve(utf8Paths.size());
+        BOOL pathsAreWide = TRUE;
+        for (size_t index = 0; index < utf8Paths.size(); ++index)
+        {
+            std::wstring item;
+            if (!ToWide(utf8Paths[index], &item) || item.empty())
+            {
+                pathsAreWide = FALSE;
+                break;
+            }
+            widePaths.push_back(item);
+        }
+        if (!pathsAreWide)
+            return CopyResult(
+                "{\"ok\":false,\"result\":\"error\",\"error\":\"path is not valid UTF-8\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        if ((method == "salamander.fileOperations.renamePath" ||
+             method == "salamander.fileOperations.createDirectoryPath") &&
+            widePaths.size() != 1)
+        {
+            return CopyResult(
+                "{\"ok\":false,\"result\":\"error\",\"error\":\"one path is required\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                resultJson, resultCapacity, resultLength);
+        }
+        std::vector<const wchar_t*> pathPointers(widePaths.size());
+        for (size_t index = 0; index < widePaths.size(); ++index)
+            pathPointers[index] = widePaths[index].c_str();
+        CSalamanderPathOperationResult operation;
+        memset(&operation, 0, sizeof(operation));
+        operation.Code = SAL_PATHOP_ERROR;
+        if (method == "salamander.fileOperations.copyPaths" ||
+            method == "salamander.fileOperations.movePaths")
+        {
+            std::string destinationUtf8;
+            std::wstring destination;
+            if (!Runtime::Protocol::Json::FindStringMember(
+                    payloadJson, "destination", &destinationUtf8) ||
+                destinationUtf8.empty() ||
+                !PackageManager::ToWide(destinationUtf8, &destination))
+            {
+                return CopyResult(
+                    "{\"ok\":false,\"result\":\"error\",\"error\":\"destination is required\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                    resultJson, resultCapacity, resultLength);
+            }
+            owner->General->CopyMovePaths(
+                method == "salamander.fileOperations.copyPaths",
+                &pathPointers[0], static_cast<int>(pathPointers.size()),
+                destination.c_str(), &operation);
+        }
+        else if (method == "salamander.fileOperations.deletePaths")
+        {
+            BOOL permanent = FALSE;
+            Runtime::Protocol::Json::FindBoolMember(payloadJson, "permanent", &permanent);
+            owner->General->DeletePaths(
+                &pathPointers[0], static_cast<int>(pathPointers.size()),
+                permanent, &operation);
+        }
+        else if (method == "salamander.fileOperations.renamePath")
+        {
+            std::string newNameUtf8;
+            std::wstring newName;
+            const wchar_t* newNamePointer = NULL;
+            if (Runtime::Protocol::Json::FindStringMember(
+                    payloadJson, "newName", &newNameUtf8) &&
+                !newNameUtf8.empty())
+            {
+                if (!PackageManager::ToWide(newNameUtf8, &newName))
+                    return CopyResult(
+                        "{\"ok\":false,\"result\":\"error\",\"error\":\"new name is not valid UTF-8\",\"started\":false,\"accepted\":0,\"rejected\":0}",
+                        resultJson, resultCapacity, resultLength);
+                newNamePointer = newName.c_str();
+            }
+            owner->General->RenamePath(widePaths[0].c_str(), newNamePointer, &operation);
+        }
+        else
+            owner->General->CreateDirectoryPath(widePaths[0].c_str(), &operation);
+        return CopyResult(
+            PathOperationJson(operation), resultJson, resultCapacity, resultLength);
     }
     if (method == "salamander.fileOperations.rename" ||
         method == "salamander.fileOperations.copy" ||
@@ -7276,6 +7630,414 @@ void PackageManager::RegisterToolbarButtons()
             General->RegisterToolbarButton(&button);
         }
     }
+}
+
+BOOL PackageManager::BuildChangeDriveMenu(
+    CGUIMenuPopupAbstract* menu, DWORD eventMask, int iconSize,
+    HIMAGELIST* imageList, HIMAGELIST* hotImageList)
+{
+    if (imageList != NULL)
+        *imageList = NULL;
+    if (hotImageList != NULL)
+        *hotImageList = NULL;
+    if (menu == NULL || imageList == NULL || hotImageList == NULL ||
+        iconSize <= 0)
+        return FALSE;
+
+    struct Entry
+    {
+        DWORD Id;
+        std::string Title;
+        std::string IconPath;
+        std::string IconDarkPath;
+        BOOL Enabled;
+        int ImageIndex;
+    };
+    struct Block
+    {
+        bool IsSubmenu;
+        std::string Title;
+        std::string IconPath;
+        std::string IconDarkPath;
+        BOOL Enabled;
+        int ImageIndex;
+        std::vector<Entry> Entries;
+
+        Block() : IsSubmenu(false), Enabled(TRUE), ImageIndex(-1) {}
+    };
+    std::vector<Block> blocks;
+    std::vector<int> seenCommandIds;
+
+    for (size_t p = 0; p < Packages.size(); ++p)
+    {
+        Package* package = Packages[p];
+        if (package == NULL || !package->RuntimeUsable)
+            continue;
+
+        int packageMenuCommandCount = 0;
+        bool hasToolbarMenu = false;
+        bool toolbarMenuEnabled = false;
+        std::string toolbarMenuTitle;
+        for (size_t c = 0; c < package->Manifest.Commands.size(); ++c)
+        {
+            const CExtensionManifestCommand& command =
+                package->Manifest.Commands[c];
+            if (command.Visible && command.Menu != "none")
+                ++packageMenuCommandCount;
+            if (!command.Visible || !command.Toolbar || !command.ToolbarMenu)
+                continue;
+            if (!hasToolbarMenu)
+                toolbarMenuTitle = command.Title;
+            hasToolbarMenu = true;
+            for (size_t child = 0;
+                 child < package->Manifest.Commands.size(); ++child)
+            {
+                const CExtensionManifestCommand& menuCommand =
+                    package->Manifest.Commands[child];
+                if (menuCommand.Visible && menuCommand.Enabled &&
+                    (menuCommand.Menu == "plugin" ||
+                     menuCommand.Menu == "both"))
+                    toolbarMenuEnabled = true;
+            }
+        }
+
+        std::vector<Entry> packageEntries;
+        for (size_t c = 0; c < package->Manifest.Commands.size(); ++c)
+        {
+            const CExtensionManifestCommand& command =
+                package->Manifest.Commands[c];
+            // MenuExtension::BuildMenu includes every visible command whose
+            // menu is not "none", including context-scoped menu commands.
+            const bool inPluginMenu = command.Menu != "none";
+            const bool inExtensionBarButton =
+                command.Toolbar && !command.ToolbarMenu;
+            const bool inExtensionBarMenu = hasToolbarMenu &&
+                (command.Menu == "plugin" || command.Menu == "both");
+            if (!command.Visible ||
+                (!inPluginMenu && !inExtensionBarButton) ||
+                command.Title.empty() || c >= package->CommandIds.size())
+                continue;
+
+            const int commandId = package->CommandIds[c];
+            if (std::find(seenCommandIds.begin(), seenCommandIds.end(), commandId) !=
+                seenCommandIds.end())
+                continue;
+            seenCommandIds.push_back(commandId);
+
+            Entry entry;
+            entry.Id = static_cast<DWORD>(commandId);
+            entry.Title = command.Title;
+            entry.Enabled = command.Enabled ? TRUE : FALSE;
+            entry.ImageIndex = -1;
+            if (inPluginMenu)
+            {
+                if (Menu != NULL)
+                {
+                    const DWORD state = Menu->GetMenuItemState(commandId, eventMask);
+                    const bool pluginMenuEnabled =
+                        (state & MENU_ITEM_STATE_ENABLED) != 0;
+                    const bool extensionBarEnabled =
+                        (inExtensionBarButton || inExtensionBarMenu) &&
+                        command.Enabled;
+                    entry.Enabled =
+                        (pluginMenuEnabled || extensionBarEnabled) ? TRUE : FALSE;
+                }
+                if (c < package->CommandIconPaths.size())
+                    entry.IconPath = package->CommandIconPaths[c];
+                if (c < package->CommandIconDarkPaths.size())
+                    entry.IconDarkPath = package->CommandIconDarkPaths[c];
+                if (entry.IconPath.empty() &&
+                    (inExtensionBarButton || inExtensionBarMenu))
+                {
+                    entry.IconPath = package->IconPath;
+                    entry.IconDarkPath = package->IconDarkPath;
+                }
+            }
+            else
+            {
+                // Direct Extension Bar buttons use the package icon.
+                entry.IconPath = package->IconPath;
+                entry.IconDarkPath = package->IconDarkPath;
+            }
+            packageEntries.push_back(entry);
+        }
+
+        if (packageEntries.empty())
+            continue;
+
+        Block block;
+        block.IsSubmenu = hasToolbarMenu || packageMenuCommandCount > 1;
+        block.Entries.swap(packageEntries);
+        if (block.IsSubmenu)
+        {
+            if (hasToolbarMenu && !toolbarMenuTitle.empty())
+                block.Title = toolbarMenuTitle;
+            else
+            {
+                char packageTitle[256];
+                StringCchCopyA(
+                    packageTitle, _countof(packageTitle),
+                    package->Manifest.Name.empty()
+                        ? package->Id.c_str()
+                        : package->Manifest.Name.c_str());
+                if (General != NULL)
+                    General->DuplicateAmpersands(
+                        packageTitle, _countof(packageTitle));
+                block.Title = packageTitle;
+            }
+            block.IconPath = package->IconPath;
+            block.IconDarkPath = package->IconDarkPath;
+            // MenuExtension groups are always openable. Extension Bar dropdowns
+            // are enabled if any visible plugin/both child is enabled.
+            bool packageHasEnabledEntry = false;
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+                if (block.Entries[e].Enabled)
+                    packageHasEnabledEntry = true;
+            block.Enabled = packageMenuCommandCount > 1 ||
+                                    toolbarMenuEnabled || packageHasEnabledEntry
+                                ? TRUE
+                                : FALSE;
+        }
+        blocks.push_back(block);
+    }
+
+    Entry reference;
+    reference.Id = static_cast<DWORD>(CommandOpenAutomationApiReference);
+    reference.Title = "Automation API &Reference...";
+    reference.Enabled = Menu != NULL &&
+                        (Menu->GetMenuItemState(
+                             CommandOpenAutomationApiReference, eventMask) &
+                         MENU_ITEM_STATE_ENABLED) != 0;
+    reference.ImageIndex = -1;
+
+    int iconCount = 0;
+    for (size_t b = 0; b < blocks.size(); ++b)
+    {
+        Block& block = blocks[b];
+        if (block.IsSubmenu && !block.IconPath.empty())
+            block.ImageIndex = iconCount++;
+        for (size_t e = 0; e < block.Entries.size(); ++e)
+        {
+            if (!block.Entries[e].IconPath.empty())
+                block.Entries[e].ImageIndex = iconCount++;
+        }
+    }
+
+    // These manifest icons are chosen at runtime from installed extensions,
+    // so fixed IDX_TB_* image-list entries cannot represent them. Use the
+    // dynamic-menu image-list path and let the host retain the lists through
+    // the root Change Drive menu's tracking lifetime.
+    CGUIIconListAbstract* colorIcons = NULL;
+    CGUIIconListAbstract* grayIcons = NULL;
+    if (iconCount > 0 && SalamanderGUI != NULL)
+    {
+        colorIcons = SalamanderGUI->CreateIconList();
+        if (colorIcons == NULL ||
+            !colorIcons->Create(iconSize, iconSize, iconCount))
+        {
+            if (colorIcons != NULL)
+                SalamanderGUI->DestroyIconList(colorIcons);
+            colorIcons = NULL;
+        }
+    }
+    if (colorIcons != NULL)
+    {
+        int imageIndex = 0;
+        const auto replaceIcon = [&](const std::string& iconPath,
+                                     const std::string& iconDarkPath,
+                                     int index) -> BOOL
+        {
+            const bool useDarkIcon =
+                DarkModeIsWindowsDarkSchemeSelected() &&
+                !iconDarkPath.empty();
+            const char* preferredPath =
+                useDarkIcon ? iconDarkPath.c_str() : iconPath.c_str();
+            HICON icon = SalamanderGUI->CreateSVGIcon(preferredPath, iconSize);
+            if (icon == NULL && useDarkIcon)
+                icon = SalamanderGUI->CreateSVGIcon(
+                    iconPath.c_str(), iconSize);
+            if (icon != NULL)
+            {
+                const BOOL replaced = colorIcons->ReplaceIcon(index, icon);
+                DestroyIcon(icon);
+                return replaced;
+            }
+            return FALSE;
+        };
+        for (size_t b = 0; b < blocks.size(); ++b)
+        {
+            Block& block = blocks[b];
+            if (block.IsSubmenu && !block.IconPath.empty())
+            {
+                if (!replaceIcon(block.IconPath, block.IconDarkPath, imageIndex))
+                    block.ImageIndex = -1;
+                ++imageIndex;
+            }
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+            {
+                Entry& entry = block.Entries[e];
+                if (entry.IconPath.empty())
+                    continue;
+                if (!replaceIcon(entry.IconPath, entry.IconDarkPath, imageIndex))
+                    entry.ImageIndex = -1;
+                ++imageIndex;
+            }
+        }
+
+        grayIcons = SalamanderGUI->CreateIconList();
+        if (grayIcons == NULL || !grayIcons->CreateAsCopy(colorIcons, TRUE))
+        {
+            if (grayIcons != NULL)
+                SalamanderGUI->DestroyIconList(grayIcons);
+            grayIcons = NULL;
+        }
+        if (grayIcons != NULL)
+        {
+            *imageList = grayIcons->GetImageList();
+            *hotImageList = colorIcons->GetImageList();
+            if (*imageList == NULL || *hotImageList == NULL)
+            {
+                if (*imageList != NULL)
+                    ImageList_Destroy(*imageList);
+                if (*hotImageList != NULL)
+                    ImageList_Destroy(*hotImageList);
+                *imageList = NULL;
+                *hotImageList = NULL;
+            }
+            SalamanderGUI->DestroyIconList(grayIcons);
+            grayIcons = NULL;
+        }
+        SalamanderGUI->DestroyIconList(colorIcons);
+        colorIcons = NULL;
+    }
+    if (*imageList == NULL || *hotImageList == NULL)
+    {
+        for (size_t b = 0; b < blocks.size(); ++b)
+        {
+            blocks[b].ImageIndex = -1;
+            for (size_t e = 0; e < blocks[b].Entries.size(); ++e)
+                blocks[b].Entries[e].ImageIndex = -1;
+        }
+    }
+
+    const auto destroyImageLists = [&]()
+    {
+        if (*imageList != NULL)
+            ImageList_Destroy(*imageList);
+        if (*hotImageList != NULL && *hotImageList != *imageList)
+            ImageList_Destroy(*hotImageList);
+        *imageList = NULL;
+        *hotImageList = NULL;
+    };
+    const auto insertEntry = [](CGUIMenuPopupAbstract* target,
+                                const Entry& entry) -> BOOL
+    {
+        MENU_ITEM_INFO info = {};
+        info.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID |
+                    MENU_MASK_STATE | MENU_MASK_IMAGEINDEX;
+        info.Type = MENU_TYPE_STRING;
+        info.State = entry.Enabled ? 0 : MENU_STATE_GRAYED;
+        info.ID = entry.Id;
+        info.String = const_cast<char*>(entry.Title.c_str());
+        info.ImageIndex = entry.ImageIndex;
+        return target->InsertItem(static_cast<DWORD>(-1), TRUE, &info);
+    };
+
+    for (size_t b = 0; b < blocks.size(); ++b)
+    {
+        const Block& block = blocks[b];
+        if (!block.IsSubmenu)
+        {
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+            {
+                if (!insertEntry(menu, block.Entries[e]))
+                {
+                    destroyImageLists();
+                    return FALSE;
+                }
+            }
+            continue;
+        }
+
+        CGUIMenuPopupAbstract* extensionMenu = SalamanderGUI != NULL
+                                                  ? SalamanderGUI->CreateMenuPopup()
+                                                  : NULL;
+        if (extensionMenu == NULL)
+        {
+            // Preserve the complete command union if a package submenu cannot
+            // be allocated; only the grouping degrades to a flat list.
+            for (size_t e = 0; e < block.Entries.size(); ++e)
+            {
+                if (!insertEntry(menu, block.Entries[e]))
+                {
+                    destroyImageLists();
+                    return FALSE;
+                }
+            }
+            continue;
+        }
+
+        BOOL childItemsInserted = TRUE;
+        for (size_t e = 0; e < block.Entries.size(); ++e)
+        {
+            if (!insertEntry(extensionMenu, block.Entries[e]))
+            {
+                childItemsInserted = FALSE;
+                break;
+            }
+        }
+        if (!childItemsInserted)
+        {
+            SalamanderGUI->DestroyMenuPopup(extensionMenu);
+            destroyImageLists();
+            return FALSE;
+        }
+        extensionMenu->SetPopupID(0);
+
+        MENU_ITEM_INFO groupInfo = {};
+        groupInfo.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID |
+                         MENU_MASK_SUBMENU | MENU_MASK_STATE |
+                         MENU_MASK_IMAGEINDEX;
+        groupInfo.Type = MENU_TYPE_STRING;
+        groupInfo.State = block.Enabled ? 0 : MENU_STATE_GRAYED;
+        groupInfo.ID = 0;
+        groupInfo.SubMenu = extensionMenu;
+        groupInfo.String = const_cast<char*>(block.Title.c_str());
+        groupInfo.ImageIndex = block.ImageIndex;
+        if (!menu->InsertItem(static_cast<DWORD>(-1), TRUE, &groupInfo))
+        {
+            SalamanderGUI->DestroyMenuPopup(extensionMenu);
+            destroyImageLists();
+            return FALSE;
+        }
+    }
+
+    if (!blocks.empty())
+    {
+        MENU_ITEM_INFO separator = {};
+        separator.Mask = MENU_MASK_TYPE;
+        separator.Type = MENU_TYPE_SEPARATOR;
+        if (!menu->InsertItem(static_cast<DWORD>(-1), TRUE, &separator))
+        {
+            destroyImageLists();
+            return FALSE;
+        }
+    }
+
+    MENU_ITEM_INFO referenceInfo = {};
+    referenceInfo.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID |
+                         MENU_MASK_STATE | MENU_MASK_IMAGEINDEX;
+    referenceInfo.Type = MENU_TYPE_STRING;
+    referenceInfo.State = reference.Enabled ? 0 : MENU_STATE_GRAYED;
+    referenceInfo.ID = reference.Id;
+    referenceInfo.String = const_cast<char*>(reference.Title.c_str());
+    referenceInfo.ImageIndex = -1;
+    if (!menu->InsertItem(static_cast<DWORD>(-1), TRUE, &referenceInfo))
+    {
+        destroyImageLists();
+        return FALSE;
+    }
+    return TRUE;
 }
 
 void PackageManager::UnregisterToolbarButtons()

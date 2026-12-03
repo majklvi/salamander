@@ -1,9 +1,35 @@
 // SPDX-FileCopyrightText: 2023 Open Salamander Authors
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
+// | 2026-12-02 | Move the Backspace menu shortcut and add Extensions. | Go To follows the Keyboard setting, and Extensions mirrors the Salamatrix Change Drive menu. | | Grok 4.7 |
+// | 2026-12-02 | Show operation recovery after the main window. | The prompt no longer opens while startup is still hidden. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-12-02 | Offer recovery for an interrupted file operation. | The main window shows pending, verified, and failed items once. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-12-02 | Refresh drives when WSL distributions change and route tree file commands. | Install or removal updates the bars, and a focused tree uses the selected path. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 https://github.com/KRtkovo-eu-AI/salamander/issues/886 | Grok 4.7 |
+// | 2026-11-28 | Show a distinct briefcase badge for restricted project workspaces. | Separate workspace state from generic tab locking. | https://github.com/KRtkovo-eu-AI/salamander/issues/853 | openai/gpt-6-luna-pro |
+// | 2026-11-28 | Add project-workspace tab actions and preserve their state through tab lifecycle operations. | Expose fixed-root navigation while keeping project settings independent from tab locking. | https://github.com/KRtkovo-eu-AI/salamander/issues/853 | openai/gpt-6-luna-pro |
+// | 2026-11-08 | Route explicit Refresh to protected archives. | Leave background refresh noninteractive. | | GPT-6.1 Sol (Codex) |
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-11-29 | Dispatch FS viewer enumeration on the main thread. | Enable viewer navigation from plug-in file systems. | | gpt-6.2-sol |
+// | 2026-11-27 | Use the named Internal Viewer configuration entry point. | Avoid coupling viewer navigation to a reassigned numeric page mode. | https://github.com/KRtkovo-eu-AI/salamander/issues/861 | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-26 | Activate the live source of a working directory history entry. | Select the correct tab even across panels and detached windows. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Resolve the history source's current custom color. | Keep colored icons in sync with the source tab. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Resolve and preserve history origins by tab GUID. | Capture the title before a tab closes and restore identity on undo. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-26 | Reuse undecorated live tab names in working directory history. | Keep tab state indicators separate from source labels. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
+// | 2026-11-25 | Dispatch protected copy tests and generated-report opens together. | The main window keeps both the laboratory F5 gate and UnISO report navigation. | https://github.com/KRtkovo-eu-AI/salamander/pull/843 | Grok 4.7 |
+// | 2026-11-20 | Reopen the exact enumerated source image on the plug-in UI thread. | Preserve UnISO report navigation from its source list. | | gpt-6.2-sol |
+// | 2026-11-20 | Admit bundled PictView in Branch View. | Preserve panel image identity and existing viewer restrictions. |  | gpt-6.2-sol |
+// | 2026-11-15 | Explain administrator shell foreground ownership. | Keep cancellation separate from successful shell activation. | #731 | GPT-6 |
+// | 2026-11-15 | Explain explicit protected ZIP refresh. | Avoid starting an interactive read from background refresh. | #731 | GPT-6 |
+// | 2026-11-12 | Handle thin F5 focus handoff on the main UI thread. | Complete foreground activation before progress closes. | #731 | GPT-6 |
+// | 2026-11-12 | Gate laboratory copy dispatch by explicit mode and scope. | Exercise native F5 in isolated sync and async peer tests. | #731 | GPT-6 |
+// | 2026-11-12 | Reject repeated test-only copy dispatch. | Prevent reentrant or duplicate test requests from invoking F5 twice. | #731 | GPT-6 |
+// | 2026-11-12 | Gate test-only Retry copy on current panel selection. | Verify the exact fixture in the UI thread immediately before the native copy command. | #731 | GPT-6 |
+// | 2026-11-11 | Route Branch Stop through its explicit user action. | Keep initial results while preserving refresh cancellation semantics. | #731 | GPT-6.1 Terra |
+// | 2026-11-10 | Return to the invoking window when admin shell consent is cancelled. | Keep a successful visible shell in the foreground. | #731 | GPT-6.1 Sol |
 // | 2026-11-14 | Show a flag on the primary panel tab. | Distinguish the primary tab from tabs locked by the user. | | openai/gpt-6-luna-pro |
 // | 2026-11-10 | Enable clipboard copy from plugin file systems. | The staged-file clipboard path supports plugin FS sources with copy-from-FS service. | https://github.com/KRtkovo-eu-AI/salamander/issues/741 | GPT-6 |
+// | 2026-11-08 | Remove the standalone ZIP recovery command route. | Limit UAC to existing ZIP commands. | | GPT-6.1 Sol (Codex) |
+// | 2026-11-08 | Dispatch explicit ZIP recovery from a disk panel. | Use the normal guarded command route for attached and detached panels. | | GPT-6.1 Sol (Codex) |
 // | 2026-11-07 | Pump main-window messages while Find closes. | Let Find defer destruction until its workers release their data. | https://github.com/KRtkovo-eu-AI/salamander/issues/819 | GPT-6 (Codex) |
 // | 2026-11-07 | Check Find responsiveness on the main window timer. | Use the independent main message loop during a Find stall. | https://github.com/KRtkovo-eu-AI/salamander/issues/819 | GPT-6 (Codex) |
 // | 2026-11-07 | Allow Ctrl+H in Branch View. | Send the hidden and system file toggle through its existing panel refresh. | | GPT-6 (Codex) |
@@ -14,6 +40,9 @@
 // CommentsTranslationProject: TRANSLATED
 
 #include "precomp.h"
+#ifdef SAM_UAC_THIN_COPY_TEST
+#include "uac_thin_foreground.h"
+#endif
 #include "common/widepath.h"
 #include "branch_view.h"
 
@@ -21,6 +50,7 @@ void ReleaseDPIAwareWindowIcons(HWND hWindow);
 
 void ReleaseDPIAwareWindowIcons(HWND hWindow);
 
+#include <memory>
 #include <algorithm>
 #include <new>
 #include <string>
@@ -50,6 +80,9 @@ void ReleaseDPIAwareWindowIcons(HWND hWindow);
 #include "pack.h"
 #include "filesbox.h"
 #include "drivelst.h"
+#include "wslnav.h"
+#include "pathops.h"
+#include "opjournal.h"
 #include "drivefreespace.h"
 #include "cache.h"
 #include "gui.h"
@@ -443,7 +476,7 @@ bool CMainWindow::InsertPanelTabInstance(CPanelSide side, int index, CFilesWindo
 }
 
 void CMainWindow::RequestPanelRefresh(CFilesWindow* panel, bool rebuildDriveBars,
-                                      bool postRefreshMessage)
+                                      bool postRefreshMessage, bool explicitRefresh)
 {
     if (panel == NULL || panel->HWindow == NULL)
         return;
@@ -461,7 +494,11 @@ void CMainWindow::RequestPanelRefresh(CFilesWindow* panel, bool rebuildDriveBars
     int refreshId = MyTimeCounter++;
     HANDLES(LeaveCriticalSection(&TimeCounterSection));
 
-    if (postRefreshMessage)
+    // Only an explicit refresh may initiate a protected ZIP read; background
+    // notifications must not unexpectedly ask the user for elevation.
+    if (explicitRefresh && panel->IsProtectedZip())
+        panel->RefreshDirectory(FALSE, FALSE, FALSE, true);
+    else if (postRefreshMessage)
         PostMessage(panel->HWindow, WM_USER_REFRESH_DIR, 0, (LPARAM)refreshId);
     else
         SendMessage(panel->HWindow, WM_USER_REFRESH_DIR, 0, (LPARAM)refreshId);
@@ -656,6 +693,7 @@ void CMainWindow::ClosePanelTab(CFilesWindow* panel, bool storeForReopen)
         return;
 
     int originalIndex = index;
+    RememberWorkingDirectoryTabSource(panel);
 
     TIndirectArray<CFilesWindow>& tabs = GetPanelTabs(side);
     CTabWindow* tabWnd = GetPanelTabWindow(side);
@@ -745,6 +783,7 @@ void CMainWindow::RememberClosedTab(CPanelSide side, CFilesWindow* panel, int in
 
     SClosedPanelTab info;
     info.InsertIndex = insertIndex;
+    info.HistoryTabId = panel->GetHistoryTabId();
 
     char path[2 * MAX_PATH];
     path[0] = 0;
@@ -774,6 +813,8 @@ void CMainWindow::RememberClosedTab(CPanelSide side, CFilesWindow* panel, int in
     info.HasCustomPrefix = panel->HasCustomTabPrefix();
     if (info.HasCustomPrefix)
         info.CustomPrefix = panel->GetCustomTabPrefix();
+    info.ProjectWorkspaceRoot = panel->GetProjectWorkspaceRoot();
+    info.ProjectWorkspaceRestricted = panel->IsProjectWorkspaceRestricted();
     info.UserWorkedOnPath = panel->UserWorkedOnThisPath != FALSE;
 
     if (panel->PathHistory != NULL)
@@ -872,30 +913,39 @@ static void BuildTabCaption(CFilesWindow* panel, char* buffer, int bufferSize)
     CMainWindow::FormatPanelPathForDisplay(panel, mode, buffer, bufferSize);
 }
 
+static std::wstring BuildTabName(CFilesWindow* panel)
+{
+    CPathBuffer text;
+    BuildTabCaption(panel, text.Data(), text.Capacity());
+    std::wstring caption = Utf8OrAnsiToWide(text.Data());
+    if (!panel->HasCustomTabPrefix())
+        return caption;
+
+    std::wstring name = panel->GetCustomTabPrefix();
+    if (!caption.empty())
+        name += L" " + caption;
+    return name;
+}
+
 static std::wstring BuildTabDisplayText(CFilesWindow* panel, int index)
 {
-    char text[SAL_MAX_PATH];
-    BuildTabCaption(panel, text, _countof(text));
-    std::wstring caption = Utf8OrAnsiToWide(text);
-    std::wstring prefix;
-    if (panel != NULL && panel->HasCustomTabPrefix())
-        prefix = panel->GetCustomTabPrefix();
+    std::wstring name = BuildTabName(panel);
     std::wstring result;
     if (index == 0)
         result = L"\u2691";
-    else if (panel != NULL && panel->IsTabLocked())
+    else if (panel->IsTabLocked())
         result = L"\U0001F512";
-    if (!prefix.empty())
+    if (panel->IsProjectWorkspaceRestricted())
     {
         if (!result.empty())
             result += L" ";
-        result += prefix;
+        result += L"\U0001F4BC";
     }
-    if (!caption.empty())
+    if (!name.empty())
     {
         if (!result.empty())
             result += L" ";
-        result += caption;
+        result += name;
     }
     return result;
 }
@@ -950,6 +1000,92 @@ std::wstring CMainWindow::GetPanelTabDisplayText(CFilesWindow* panel) const
     if (panel->IsBranchView())
         text += L" [" + SalMultiByteToWidePath(LoadStr(IDS_BRANCH_VIEW), CP_UTF8) + L"]";
     return text;
+}
+
+CFilesWindow* CMainWindow::FindPanelTabByHistoryId(const GUID& tabId) const
+{
+    if (IsEqualGUID(tabId, GUID{}))
+        return NULL;
+
+    for (CPanelSide side : {cpsLeft, cpsRight})
+    {
+        const int count = GetPanelTabCount(side);
+        for (int i = 0; i < count; ++i)
+        {
+            CFilesWindow* panel = GetPanelTabAt(side, i);
+            if (panel != NULL && IsEqualGUID(panel->GetHistoryTabId(), tabId))
+                return panel;
+        }
+    }
+    for (int i = 0; i < GetDetachedTabCount(); ++i)
+    {
+        CFilesWindow* panel = GetDetachedTabAt(i);
+        if (panel != NULL && IsEqualGUID(panel->GetHistoryTabId(), tabId))
+            return panel;
+    }
+    return NULL;
+}
+
+CFilesWindow* CMainWindow::ActivatePanelTabByHistoryId(const GUID& tabId)
+{
+    CFilesWindow* panel = FindPanelTabByHistoryId(tabId);
+    if (panel == NULL || panel->HWindow == NULL || HasLockedUI())
+        return NULL;
+
+    const HWND host = GetAncestor(panel->HWindow, GA_ROOT);
+    if (host == NULL || !IsWindowEnabled(host))
+        return NULL;
+    if (IsIconic(host))
+        ShowWindow(host, SW_RESTORE);
+    if (GetForegroundWindow() != host)
+        SetForegroundWindow(host);
+
+    panel = FindPanelTabByHistoryId(tabId);
+    if (panel == NULL || panel->HWindow == NULL || GetAncestor(panel->HWindow, GA_ROOT) != host)
+        return NULL;
+
+    if (IsDetachedTabPanel(panel))
+    {
+        if (GetActivePanel() != panel || GetForegroundWindow() != host)
+            return NULL;
+        SetFocus(panel->GetListBoxHWND());
+    }
+    else
+    {
+        if (!DetachedPanels && IsPanelZoomed(panel->GetPanelSide() == cpsRight))
+        {
+            RestoreVisiblePanelRatio(BeforeZoomVisibleLeftRatio);
+            panel = FindPanelTabByHistoryId(tabId);
+            if (panel == NULL)
+                return NULL;
+        }
+        SwitchPanelTab(panel);
+    }
+    // A detached tab's window activates its own panel. Activation can notify plugins,
+    // so resolve the identity again before handing the target to the caller.
+    panel = FindPanelTabByHistoryId(tabId);
+    return panel == GetActivePanel() && GetForegroundWindow() == host ? panel : NULL;
+}
+
+void CMainWindow::RestorePanelTabHistoryId(CFilesWindow* panel, const GUID& tabId)
+{
+    if (IsEqualGUID(tabId, GUID{}) || FindPanelTabByHistoryId(tabId) != NULL)
+        return;
+
+    panel->SetHistoryTabId(tabId);
+}
+
+CWorkingDirectorySource CMainWindow::GetWorkingDirectoryTabSource(CFilesWindow* panel) const
+{
+    if (panel == NULL)
+        return {};
+    return {panel->GetHistoryTabId(), BuildTabName(panel),
+            panel->HasCustomTabColor() ? panel->GetCustomTabColor() : CLR_NONE};
+}
+
+CWorkingDirectorySource CMainWindow::GetWorkingDirectoryTabSourceById(const GUID& tabId) const
+{
+    return GetWorkingDirectoryTabSource(FindPanelTabByHistoryId(tabId));
 }
 
 void CMainWindow::UpdatePanelTabTitle(CFilesWindow* panel)
@@ -1276,15 +1412,33 @@ void CMainWindow::OnPanelTabContextMenu(CPanelSide side, int index, const POINT&
 
     appendSeparator();
 
-    BOOL canSetColor = (index >= 0 && index < tabs.Count && targetPanel != NULL && !targetPanel->IsTabLocked());
-    BOOL hasCustomColor = (targetPanel != NULL && targetPanel->HasCustomTabColor() && !targetPanel->IsTabLocked());
-    BOOL canSetPrefix = targetPanel != NULL && !targetPanel->IsTabLocked();
-    BOOL hasCustomPrefix = (targetPanel != NULL && targetPanel->HasCustomTabPrefix() && !targetPanel->IsTabLocked());
+    BOOL tabSettingsEditable = targetPanel != NULL &&
+                              (!targetPanel->IsTabLocked() || targetPanel->HasProjectWorkspace());
+    BOOL canSetColor = (index >= 0 && index < tabs.Count && tabSettingsEditable);
+    BOOL hasCustomColor = (targetPanel != NULL && targetPanel->HasCustomTabColor() && tabSettingsEditable);
+    BOOL canSetPrefix = tabSettingsEditable;
+    BOOL hasCustomPrefix = (targetPanel != NULL && targetPanel->HasCustomTabPrefix() && tabSettingsEditable);
     appendMenuItem(colorCmd, colorText, -1, canSetColor);
     appendMenuItem(clearCmd, clearText, -1, hasCustomColor);
 
     appendMenuItem(prefixCmd, prefixText, -1, canSetPrefix);
     appendMenuItem(clearPrefixCmd, clearPrefixText, -1, hasCustomPrefix);
+
+    if (targetPanel != NULL && (targetPanel->Is(ptDisk) || targetPanel->HasProjectWorkspace()))
+    {
+        appendSeparator();
+        if (targetPanel->Is(ptDisk))
+            appendMenuItem(CM_TAB_SET_PROJECT_WORKSPACE,
+                           targetPanel->HasProjectWorkspace() ? IDS_MENU_TAB_PROJECT_ROOT_HERE : IDS_MENU_TAB_PROJECT_SET,
+                           -1, TRUE);
+        if (targetPanel->HasProjectWorkspace())
+        {
+            appendMenuItem(CM_TAB_TOGGLE_PROJECT_RESTRICTION,
+                           targetPanel->IsProjectWorkspaceRestricted() ? IDS_MENU_TAB_PROJECT_RELAX : IDS_MENU_TAB_PROJECT_RESTRICT,
+                           -1, TRUE);
+            appendMenuItem(CM_TAB_CLEAR_PROJECT_WORKSPACE, IDS_MENU_TAB_PROJECT_CLEAR, -1, TRUE);
+        }
+    }
 
     appendSeparator();
 
@@ -1314,6 +1468,22 @@ void CMainWindow::OnPanelTabContextMenu(CPanelSide side, int index, const POINT&
 
     if (command == 0)
         return;
+
+    if (targetPanel != NULL && command == CM_TAB_SET_PROJECT_WORKSPACE)
+    {
+        CommandSetPanelProjectWorkspace(targetPanel);
+        return;
+    }
+    if (targetPanel != NULL && command == CM_TAB_TOGGLE_PROJECT_RESTRICTION)
+    {
+        CommandTogglePanelProjectWorkspaceRestriction(targetPanel);
+        return;
+    }
+    if (targetPanel != NULL && command == CM_TAB_CLEAR_PROJECT_WORKSPACE)
+    {
+        CommandClearPanelProjectWorkspace(targetPanel);
+        return;
+    }
 
     if (command == CM_DETACHTAB || command == moveCmd)
     {
@@ -2212,7 +2382,7 @@ void CMainWindow::CommandSetPanelTabColor(CFilesWindow* panel)
 {
     if (panel == NULL)
         return;
-    if (panel->IsTabLocked())
+    if (panel->IsTabLocked() && !panel->HasProjectWorkspace())
         return;
 
     static COLORREF customColors[16] = {0};
@@ -2236,7 +2406,7 @@ void CMainWindow::CommandClearPanelTabColor(CFilesWindow* panel)
 {
     if (panel == NULL)
         return;
-    if (panel->IsTabLocked())
+    if (panel->IsTabLocked() && !panel->HasProjectWorkspace())
         return;
     if (!panel->HasCustomTabColor())
         return;
@@ -2249,7 +2419,7 @@ void CMainWindow::CommandSetPanelTabPrefix(CFilesWindow* panel)
 {
     if (panel == NULL)
         return;
-    if (panel->IsTabLocked())
+    if (panel->IsTabLocked() && !panel->HasProjectWorkspace())
         return;
 
     char buffer[SAL_MAX_PATH];
@@ -2299,13 +2469,46 @@ void CMainWindow::CommandClearPanelTabPrefix(CFilesWindow* panel)
 {
     if (panel == NULL)
         return;
-    if (panel->IsTabLocked())
+    if (panel->IsTabLocked() && !panel->HasProjectWorkspace())
         return;
     if (!panel->HasCustomTabPrefix())
         return;
 
     panel->ClearCustomTabPrefix();
     UpdatePanelTabTitle(panel);
+}
+
+void CMainWindow::CommandSetPanelProjectWorkspace(CFilesWindow* panel)
+{
+    if (panel == NULL || !panel->Is(ptDisk))
+        return;
+    if (panel->SetProjectWorkspaceFromCurrentPath())
+        RefreshCommandStates();
+}
+
+void CMainWindow::CommandClearPanelProjectWorkspace(CFilesWindow* panel)
+{
+    if (panel == NULL || !panel->HasProjectWorkspace())
+        return;
+    panel->ClearProjectWorkspace();
+    RefreshCommandStates();
+}
+
+void CMainWindow::CommandTogglePanelProjectWorkspaceRestriction(CFilesWindow* panel)
+{
+    if (panel == NULL || !panel->HasProjectWorkspace())
+        return;
+
+    if (panel->IsProjectWorkspaceRestricted())
+        panel->SetProjectWorkspaceRestricted(false);
+    else
+    {
+        if (!panel->IsCurrentPathInProjectWorkspace())
+            panel->GotoRoot();
+        if (panel->IsCurrentPathInProjectWorkspace())
+            panel->SetProjectWorkspaceRestricted(true);
+    }
+    RefreshCommandStates();
 }
 
 CFilesWindow* CMainWindow::CreateDuplicatePanelTab(CPanelSide targetSide, CFilesWindow* sourcePanel, int insertIndex)
@@ -2397,6 +2600,9 @@ CFilesWindow* CMainWindow::CreateDuplicatePanelTab(CPanelSide targetSide, CFiles
         newPanel->SetCustomTabPrefix(sourcePanel->GetCustomTabPrefix().c_str());
     else
         newPanel->ClearCustomTabPrefix();
+
+    newPanel->SetProjectWorkspace(sourcePanel->GetProjectWorkspaceRoot().c_str(),
+                                  sourcePanel->IsProjectWorkspaceRestricted());
 
     if (newPanel->PathHistory != NULL && sourcePanel->PathHistory != NULL)
         newPanel->PathHistory->CopyFrom(*sourcePanel->PathHistory);
@@ -2531,6 +2737,8 @@ bool CMainWindow::CommandReopenClosedTab(CPanelSide side)
         return false;
     }
 
+    RestorePanelTabHistoryId(panel, entry.HistoryTabId);
+
     if (panel->IsViewTemplateValid(entry.ViewTemplateIndex))
         panel->SelectViewTemplate(entry.ViewTemplateIndex, TRUE, FALSE);
 
@@ -2566,6 +2774,8 @@ bool CMainWindow::CommandReopenClosedTab(CPanelSide side)
         panel->SetCustomTabPrefix(entry.CustomPrefix.c_str());
     else
         panel->ClearCustomTabPrefix();
+
+    panel->SetProjectWorkspace(entry.ProjectWorkspaceRoot.c_str(), entry.ProjectWorkspaceRestricted);
 
     if (panel->PathHistory != NULL)
     {
@@ -3745,10 +3955,13 @@ void CMainWindow::RebuildDriveBarsIfNeeded(BOOL useDrivesMask, DWORD drivesMask,
         }
 
         CDriveBar* copyDrivesListFrom = NULL;
+        char* liveWslSignature = BuildWslDistributionSignatureAlloc();
+        const char* liveWsl = liveWslSignature != NULL ? liveWslSignature : "";
         if (DriveBar != NULL && DriveBar->HWindow != NULL)
         {
             if (DriveBar->GetCachedDrivesMask() != drivesMask ||
-                checkCloudStorages && DriveBar->GetCachedCloudStoragesMask() != cloudStoragesMask)
+                checkCloudStorages && DriveBar->GetCachedCloudStoragesMask() != cloudStoragesMask ||
+                strcmp(DriveBar->GetCachedWslSignature(), liveWsl) != 0)
             {
                 // notifications about drive changes or cloud storage availability do not work; rebuild the drive bar manually
                 TRACE_I("Forced drives rebuild for DriveBar!");
@@ -3759,13 +3972,16 @@ void CMainWindow::RebuildDriveBarsIfNeeded(BOOL useDrivesMask, DWORD drivesMask,
         if (DriveBar2 != NULL && DriveBar2->HWindow != NULL)
         {
             if (DriveBar2->GetCachedDrivesMask() != drivesMask ||
-                checkCloudStorages && DriveBar2->GetCachedCloudStoragesMask() != cloudStoragesMask)
+                checkCloudStorages && DriveBar2->GetCachedCloudStoragesMask() != cloudStoragesMask ||
+                strcmp(DriveBar2->GetCachedWslSignature(), liveWsl) != 0)
             {
                 // notifications about drive changes or cloud storage availability do not work; rebuild the drive bar manually
                 TRACE_I("Forced drives rebuild for DriveBar2!");
                 DriveBar2->RebuildDrives(copyDrivesListFrom);
             }
         }
+        if (liveWslSignature != NULL)
+            free(liveWslSignature);
     }
 }
 
@@ -4334,7 +4550,8 @@ static bool BranchReadOnlyCommandAllowed(UINT command)
         (command >= CM_LEFTEXTRAMODE_MIN && command <= CM_LEFTEXTRAMODE_MAX) ||
         (command >= CM_RIGHTEXTRAMODE_MIN && command <= CM_RIGHTEXTRAMODE_MAX) ||
         (command >= CM_LEFTSORTBY_MIN && command <= CM_LEFTSORTBY_MAX) ||
-        (command >= CM_RIGHTSORTBY_MIN && command <= CM_RIGHTSORTBY_MAX))
+        (command >= CM_RIGHTSORTBY_MIN && command <= CM_RIGHTSORTBY_MAX) ||
+        (command >= CM_VIEWWITH_MIN && command <= CM_VIEWWITH_MAX))
         return true;
     // S29: existing tab/history handlers restore owned full-identity snapshots.
     if ((command >= CM_LEFTHISTORYPATH_MIN && command <= CM_LEFTHISTORYPATH_MAX) ||
@@ -4361,6 +4578,7 @@ static bool BranchReadOnlyCommandAllowed(UINT command)
     case CM_OPEN:
     case CM_VIEW:
     case CM_ALTVIEW:
+    case CM_VIEW_WITH: // ViewFileInt admits only the qualified explicit viewer.
     case CM_EDIT:
     case CM_COMPRESS: // S31b3a4b: NTFS confirmation and exact selection guards.
     case CM_UNCOMPRESS:
@@ -4455,6 +4673,196 @@ static bool BranchReadOnlyCommandAllowed(UINT command)
     }
 }
 
+static BOOL IsExtensionsMenuCommandId(DWORD commandId)
+{
+    return commandId == 0x61ffffff ||
+           (commandId >= 0x62000001 && commandId < 0x63000000);
+}
+
+static CPluginData* FindSalamatrixPlugin()
+{
+    // GetPluginData(const char*) compares the stored pointer, not the text.
+    for (int i = 0; i < Plugins.GetCount(); ++i)
+    {
+        CPluginData* plugin = Plugins.Get(i);
+        if (plugin != NULL && plugin->DLLName != NULL &&
+            _stricmp(plugin->DLLName, "salamatrix\\salamatrix.spl") == 0)
+            return plugin;
+    }
+    return NULL;
+}
+
+static void ExecuteExtensionsMenuCommand(CMainWindow* window, DWORD commandId)
+{
+    if (window == NULL)
+        return;
+    CPluginData* pluginData = FindSalamatrixPlugin();
+    if (pluginData == NULL || !pluginData->GetLoaded() || pluginData->GetPluginInterface() == NULL ||
+        pluginData->GetPluginInterface()->GetInterface() == NULL)
+        return;
+
+    CFilesWindow* panel = window->GetActivePanel();
+    HWND parent = panel != NULL ? panel->HWindow : window->HWindow;
+    const int pluginIndex = Plugins.GetIndex(pluginData->GetPluginInterface()->GetInterface());
+    if (pluginIndex < 0)
+        return;
+
+    BOOL unselect = FALSE;
+    if (!pluginData->ExecuteMenuItem2(panel, parent, pluginIndex, (int)commandId, unselect))
+        pluginData->ExecuteToolbarCommand(panel, parent, pluginIndex, (int)commandId, unselect);
+    if (unselect && panel != NULL)
+    {
+        panel->StoreSelection();
+        panel->SetSel(FALSE, -1, TRUE);
+        PostMessage(panel->HWindow, WM_USER_SELCHANGED, 0, 0);
+    }
+}
+
+static void ApplyBackspaceMenuShortcut(CMenuPopup* popup, DWORD parentCommand, DWORD backCommand)
+{
+    if (popup == NULL)
+        return;
+
+    char parentText[400];
+    char backText[500];
+    lstrcpyn(parentText, LoadStr(IDS_MENU_LEFT_GO_UPDIR), _countof(parentText));
+    lstrcpyn(backText, LoadStr(IDS_MENU_LEFT_GO_BACK), _countof(backText));
+    if (Configuration.BackspaceAction == 1)
+    {
+        char* tab = strchr(parentText, '\t');
+        if (tab != NULL)
+        {
+            const char* shortcut = tab + 1;
+            if (shortcut[0] != 0)
+            {
+                char* backTab = strchr(backText, '\t');
+                const char* separator = backTab != NULL ? ", " : "\t";
+                int used = (int)strlen(backText);
+                int separatorLength = (int)strlen(separator);
+                if (used + separatorLength < (int)_countof(backText))
+                {
+                    lstrcpyn(backText + used, separator, (int)_countof(backText) - used);
+                    lstrcpyn(backText + used + separatorLength, shortcut,
+                             (int)_countof(backText) - used - separatorLength);
+                }
+            }
+            *tab = 0;
+        }
+    }
+
+    MENU_ITEM_INFO info;
+    ZeroMemory(&info, sizeof(info));
+    info.Mask = MENU_MASK_STRING;
+    info.String = parentText;
+    popup->SetItemInfo(parentCommand, FALSE, &info);
+    info.String = backText;
+    popup->SetItemInfo(backCommand, FALSE, &info);
+}
+
+static const DWORD ExtensionsMenuSkillLevel =
+    MENU_LEVEL_BEGINNER | MENU_LEVEL_INTERMEDIATE | MENU_LEVEL_ADVANCED;
+
+static void SetExtensionsMenuSkillLevel(CGUIMenuPopupAbstract* popup)
+{
+    if (popup == NULL)
+        return;
+    int count = popup->GetItemCount();
+    for (int i = 0; i < count; ++i)
+    {
+        MENU_ITEM_INFO skill;
+        ZeroMemory(&skill, sizeof(skill));
+        skill.Mask = MENU_MASK_SKILLLEVEL;
+        skill.SkillLevel = ExtensionsMenuSkillLevel;
+        popup->SetItemInfo((DWORD)i, TRUE, &skill);
+
+        MENU_ITEM_INFO child;
+        ZeroMemory(&child, sizeof(child));
+        child.Mask = MENU_MASK_SUBMENU;
+        if (popup->GetItemInfo((DWORD)i, TRUE, &child) && child.SubMenu != NULL)
+            SetExtensionsMenuSkillLevel(child.SubMenu);
+    }
+}
+
+static BOOL IsSharedToolbarImageList(HIMAGELIST images)
+{
+    return images != NULL &&
+           (images == HGrayToolBarImageList || images == HHotToolBarImageList);
+}
+
+static void DestroyOwnedMenuImageList(HIMAGELIST images)
+{
+    if (images != NULL && !IsSharedToolbarImageList(images))
+        ImageList_Destroy(images);
+}
+
+static void SetExtensionsMenuImageLists(CMenuPopup* popup, HIMAGELIST images, HIMAGELIST hotImages)
+{
+    if (popup == NULL)
+        return;
+    HIMAGELIST previous = popup->GetImageList();
+    HIMAGELIST previousHot = popup->GetHotImageList();
+    if (images == NULL && hotImages == NULL)
+    {
+        popup->SetImageList(HGrayToolBarImageList, TRUE);
+        popup->SetHotImageList(HHotToolBarImageList, TRUE);
+    }
+    else
+    {
+        popup->SetImageList(images != NULL ? images : hotImages, TRUE);
+        popup->SetHotImageList(hotImages != NULL ? hotImages : images, TRUE);
+    }
+    if (previous != previousHot)
+        DestroyOwnedMenuImageList(previousHot);
+    DestroyOwnedMenuImageList(previous);
+}
+
+static void FillExtensionsMenu(HWND parent, CMenuPopup* popup)
+{
+    if (popup == NULL)
+        return;
+
+    int count = popup->GetItemCount();
+    if (count > 2)
+        popup->RemoveItemsRange(2, count - 1);
+
+    const int fixedCount = popup->GetItemCount();
+    HIMAGELIST images = NULL;
+    HIMAGELIST hotImages = NULL;
+    CPluginData* pluginData = FindSalamatrixPlugin();
+    if (pluginData != NULL)
+        pluginData->BuildChangeDriveMenu(parent, popup, &images, &hotImages);
+    if (popup->GetItemCount() > fixedCount)
+    {
+        MENU_ITEM_INFO separator;
+        ZeroMemory(&separator, sizeof(separator));
+        separator.Mask = MENU_MASK_TYPE | MENU_MASK_SKILLLEVEL;
+        separator.Type = MENU_TYPE_SEPARATOR;
+        separator.SkillLevel = ExtensionsMenuSkillLevel;
+        popup->InsertItem(0xFFFFFFFF, TRUE, &separator);
+    }
+
+    char lastCommandText[800];
+    lstrcpyn(lastCommandText, LoadStr(IDS_MENU_PLG_LASTCMD), _countof(lastCommandText));
+    MENU_ITEM_INFO lastCommand;
+    ZeroMemory(&lastCommand, sizeof(lastCommand));
+    lastCommand.Mask = MENU_MASK_TYPE | MENU_MASK_STRING | MENU_MASK_ID |
+                       MENU_MASK_STATE | MENU_MASK_FLAGS | MENU_MASK_SKILLLEVEL;
+    lastCommand.Type = MENU_TYPE_STRING;
+    lastCommand.String = lastCommandText;
+    lastCommand.ID = CM_LAST_PLUGIN_CMD;
+    lastCommand.Flags = MENU_FLAG_NOHOTKEY;
+    lastCommand.SkillLevel = ExtensionsMenuSkillLevel;
+    popup->InsertItem(0xFFFFFFFF, TRUE, &lastCommand);
+
+    SetExtensionsMenuSkillLevel(popup);
+    Plugins.UpdateLastCommandItem(parent, popup);
+    SetExtensionsMenuImageLists(popup, images, hotImages);
+    popup->AssignHotKeys();
+}
+
+static BOOL OperationRecoveryOffered = FALSE;
+static BOOL OperationRecoveryWhenVisible = FALSE;
+
 LRESULT
 CMainWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -4463,6 +4871,10 @@ CMainWindow::WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
     // pointer step, so keep them on this small, allocation-free path.
     switch (uMsg)
     {
+#ifdef SAM_UAC_THIN_COPY_TEST
+    case thinMainForegroundHandoffMessage:
+        return ThinMainForegroundHandoff(HWindow, reinterpret_cast<HWND>(wParam), static_cast<ULONG_PTR>(lParam));
+#endif
     case WM_GETMINMAXINFO:
     case WM_NCHITTEST:
     case WM_NCMOUSEMOVE:
@@ -4687,6 +5099,132 @@ CMainWindow::WindowProcImpl(UINT uMsg, WPARAM wParam, LPARAM lParam)
     SLOW_CALL_STACK_MESSAGE4("CMainWindow::WindowProc(0x%X, 0x%IX, 0x%IX)", uMsg, wParam, lParam);
     switch (uMsg)
     {
+    case WM_USER_ENUMFILENAMES:
+        HandleFSViewerEnumeration(static_cast<int>(wParam));
+        return 0;
+#ifdef SAM_UAC_THIN_COPY_TEST
+    case WM_APP + 512:
+    {
+        // Test-only: no queued UI message can change the selection between
+        // this check and the synchronous native WM_COMMAND dispatch.
+        auto signal = [](const wchar_t* variable) -> bool
+        {
+            wchar_t name[256]{};
+            const DWORD length = GetEnvironmentVariableW(variable, name, _countof(name));
+            if (!length || length >= _countof(name)) return false;
+            HANDLE event = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
+            if (!event) return false;
+            const BOOL result = SetEvent(event);
+            CloseHandle(event);
+            return result != FALSE;
+        };
+        // This process accepts at most one request, including reentrant requests.
+        // Consume even rejected requests; a stale caller must never trigger F5.
+        static bool requested = false;
+        if (requested)
+        {
+            signal(L"SAM_UAC_TEST_COPY_REJECT_EVENT");
+            return 0;
+        }
+        requested = true;
+        bool allowed = false;
+        if (wParam == 0 && lParam == 0)
+        {
+            try
+            {
+                auto environment = [](const wchar_t* variable, std::wstring& value) -> bool
+                {
+                    const DWORD size = GetEnvironmentVariableW(variable, nullptr, 0);
+                    if (!size || size > 32768) return false;
+                    std::vector<wchar_t> buffer(size);
+                    const DWORD length = GetEnvironmentVariableW(variable, buffer.data(), size);
+                    if (!length || length >= size) return false;
+                    value.assign(buffer.data(), length);
+                    return true;
+                };
+                std::wstring source, target, name, mode, fault, laboratory, denied;
+                const bool knownMode = environment(L"SAM_UAC_TEST_COPY_MODE", mode);
+                const bool knownFault = environment(L"SAM_UAC_TEST_FAIL", fault);
+                const bool ordinaryRetry = knownMode && mode == L"sync" && knownFault && fault == L"read";
+                const bool laboratoryCopy = knownMode && (mode == L"sync" || mode == L"async") &&
+                    knownFault && fault == L"none" &&
+                    environment(L"SAM_UAC_THIN_UNELEVATED_TEST", laboratory) && laboratory == L"1" &&
+                    environment(L"SAM_UAC_TEST_DENY_OPEN", denied) &&
+                    (denied == L"source" || denied == L"target" || denied == L"both");
+                CFilesWindow* panel = GetActivePanel();
+                CFilesWindow* other = GetNonActivePanel();
+                if (environment(L"SAM_UAC_TEST_READY_PATH", source) &&
+                    environment(L"SAM_UAC_TEST_TARGET_PATH", target) &&
+                    environment(L"SAM_UAC_TEST_READY_NAME", name) &&
+                    (ordinaryRetry || laboratoryCopy) &&
+                    panel && panel == LeftPanel && panel->Is(ptDisk) && other &&
+                    other == RightPanel && other->Is(ptDisk) && EnablerFilesCopy &&
+                    panel->GetPathW() && other->GetPathW() &&
+                    wcscmp(panel->GetPathW(), source.c_str()) == 0 &&
+                    wcscmp(other->GetPathW(), target.c_str()) == 0 && panel->GetSelCount() == 1)
+                {
+                    for (int i = 0; i < panel->Files->Count; ++i)
+                    {
+                        const auto& item = panel->Files->At(i);
+                        const std::wstring itemName = item.UseWideName() ? std::wstring(item.NameW) :
+                            SalMultiByteToWidePath(item.Name, IsValidPathUtf8Text(item.Name) ? CP_UTF8 : CP_ACP);
+                        if (itemName == name && panel->GetSel(panel->Dirs->Count + i))
+                        {
+                            allowed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch (const std::bad_alloc&) { allowed = false; }
+        }
+        if (!allowed || !signal(L"SAM_UAC_TEST_COPY_DISPATCH_EVENT"))
+        {
+            signal(L"SAM_UAC_TEST_COPY_REJECT_EVENT");
+            return 0;
+        }
+        SendMessage(HWindow, WM_COMMAND, CM_COPYFILES, 0);
+        return 0;
+    }
+#endif
+    case WM_USER_OPEN_VIEWER_REPORT:
+    {
+        std::unique_ptr<CViewerReportRequest> request(reinterpret_cast<CViewerReportRequest*>(lParam));
+        if (request == NULL)
+            return 0;
+        HWND viewer = request->ViewerWindow;
+        if (GetPropW(viewer, ViewerReportRequestProperty) != request->Ticket)
+            return 0;
+
+        BOOL opened = FALSE;
+        if (CanClose && !HasLockedUI() && IsWindowEnabled(HWindow) && IsViewerFileSourceAvailable(request->SourceUID))
+        {
+            const int pluginIndex = Plugins.FindByStableId(request->PluginID.c_str());
+            CPluginData* plugin = pluginIndex >= 0 ? Plugins.Get(pluginIndex) : NULL;
+            if (plugin != NULL && plugin->SupportViewer)
+            {
+                WINDOWPLACEMENT placement = {sizeof(WINDOWPLACEMENT)};
+                if (GetWindowPlacement(viewer, &placement))
+                {
+                    RECT bounds = placement.rcNormalPosition;
+                    RECT monitor, work;
+                    MultiMonGetClipRectByRect(&bounds, &work, &monitor);
+                    OffsetRect(&bounds, work.left - monitor.left, work.top - monitor.top);
+                    const std::string path = SalWideToMultiBytePath(request->SourcePath.c_str(), CP_UTF8);
+                    HANDLE lock = NULL;
+                    BOOL lockOwner = FALSE;
+                    if (!path.empty())
+                        opened = plugin->ViewFile(path.c_str(), bounds.left, bounds.top,
+                                                  bounds.right - bounds.left, bounds.bottom - bounds.top,
+                                                  placement.showCmd, Configuration.AlwaysOnTop,
+                                                  FALSE, &lock, &lockOwner, request->SourceUID, request->SourceIndex);
+                }
+            }
+        }
+        PostMessage(viewer, WM_USER_OPEN_VIEWER_REPORT, opened, reinterpret_cast<LPARAM>(request->Ticket));
+        return 0;
+    }
+
     case WM_USER_SALAMANDER_MAIN_THREAD:
     {
         CSalamanderMainThreadCall* call =
@@ -5793,7 +6331,7 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
     {
         if (GetForegroundWindow() != HWindow)
             SetForegroundWindow(HWindow); // so we rise above the viewer
-        OnConfiguration(3, 0);
+        OnConfiguration(CCFG_MODE_INTERNAL_VIEWER, 0);
         HWND hCaller = (HWND)wParam;
         if (IsWindow(hCaller))
         {
@@ -5899,6 +6437,12 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
     case WM_COMMAND:
     {
+        if (IsExtensionsMenuCommandId((DWORD)wParam))
+        {
+            ExecuteExtensionsMenuCommand(this, (DWORD)wParam);
+            return 0;
+        }
+
         CFilesWindow* branchCommandPanel = GetActivePanel();
         if (branchCommandPanel != NULL && branchCommandPanel->IsBranchView() &&
             !BranchReadOnlyCommandAllowed(LOWORD(wParam))) return 0;
@@ -7342,7 +7886,7 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
         case CM_BRANCH_STOP:
             if (activePanel != NULL)
-                activePanel->CancelBranchViewScan();
+                activePanel->StopBranchViewScan();
             return 0;
 
         case CM_BRANCH_OPENPARENT:
@@ -7434,13 +7978,13 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
         case CM_LEFTREFRESH: // refresh the left panel
         {
-            RequestPanelRefresh(LeftPanel, true); // maybe the user refreshed to update the drives list?
+            RequestPanelRefresh(LeftPanel, true, false, true); // maybe the user refreshed to update the drives list?
             return 0;
         }
 
         case CM_RIGHTREFRESH: // refresh the right panel
         {
-            RequestPanelRefresh(RightPanel, true); // maybe the user refreshed to update the drives list?
+            RequestPanelRefresh(RightPanel, true, false, true); // maybe the user refreshed to update the drives list?
             return 0;
         }
 
@@ -7638,7 +8182,7 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
         case CM_ACTIVEREFRESH: // refresh praveho panelu
         {
-            RequestPanelRefresh(activePanel, true); // maybe the user refreshed to update the drives list?
+            RequestPanelRefresh(activePanel, true, false, true); // maybe the user refreshed to update the drives list?
             return 0;
         }
 
@@ -7711,6 +8255,9 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
         case CM_CHANGECASE:         // change case in names
         {
             UINT command = LOWORD(wParam);
+            if ((command == CM_COPYFILES || command == CM_MOVEFILES || command == CM_DELETEFILES) &&
+                SalTryTreeViewFileCommand(command))
+                return 0;
             if (((command == CM_COPYTOSELECTEDDIRS || command == CM_COPYFILES) && !EnablerFilesCopy) ||
                 (command == CM_MOVEFILES && !EnablerFilesMove) ||
                 (command == CM_DELETEFILES && !EnablerFilesDelete) ||
@@ -7872,6 +8419,8 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
         case CM_RENAMEFILE:
         {
+            if (SalTryTreeViewFileCommand(CM_RENAMEFILE))
+                return 0;
             activePanel->UserWorkedOnThisPath = TRUE;
             activePanel->RenameFile();
             return 0;
@@ -7890,6 +8439,8 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
         case CM_EDITPROPERTIES:
         {
+            if (SalTryTreeViewFileCommand(CM_EDITPROPERTIES))
+                return 0;
             if (EnablerFilesOnDisk)
             {
                 activePanel->UserWorkedOnThisPath = TRUE;
@@ -8006,6 +8557,8 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
         case CM_PROPERTIES:
         {
+            if (SalTryTreeViewFileCommand(CM_PROPERTIES))
+                return 0;
             if (EnablerShowProperties)
             {
                 activePanel->UserWorkedOnThisPath = TRUE;
@@ -8119,6 +8672,8 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
         case CM_CREATEDIR:
         {
+            if (SalTryTreeViewFileCommand(CM_CREATEDIR))
+                return 0;
             activePanel->UserWorkedOnThisPath = TRUE;
             activePanel->CreateDir(NULL);
             return 0;
@@ -8739,8 +9294,11 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
                 SHELLEXECUTEINFO sei;
                 memset(&sei, 0, sizeof(sei));
                 sei.cbSize = sizeof(sei);
-                sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-                sei.hwnd = HWindow;
+                sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+                // Associate Windows consent with the invoking window so a
+                // cancelled elevation can restore that window's foreground.
+                const UacF7::ConsentForeground foreground(HWindow);
+                sei.hwnd = foreground.Owner();
                 sei.lpVerb = "runas";
                 sei.lpFile = elevatedApplication;
                 sei.lpParameters = elevatedArguments;
@@ -8750,7 +9308,9 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
                 if (!ShellExecuteEx(&sei))
                 {
                     DWORD err = GetLastError();
-                    if (err != ERROR_CANCELLED)
+                    if (err == ERROR_CANCELLED)
+                        foreground.Restore();
+                    else
                     {
                         SalMessageBox(HWindow, GetErrorText(err), LoadStr(IDS_ERROREXECPROMPT),
                                       MB_OK | MB_ICONEXCLAMATION);
@@ -9546,6 +10106,18 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
             break;
         }
 
+        case CML_EXTENSIONS:
+        {
+            HIMAGELIST images = popup->GetImageList();
+            HIMAGELIST hotImages = popup->GetHotImageList();
+            popup->SetImageList(HGrayToolBarImageList, TRUE);
+            popup->SetHotImageList(HHotToolBarImageList, TRUE);
+            if (images != hotImages)
+                DestroyOwnedMenuImageList(hotImages);
+            DestroyOwnedMenuImageList(images);
+            break;
+        }
+
         case CML_FILES_NEW:
         {
             popup->SetTemplateMenu(NULL);
@@ -9621,6 +10193,10 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
         case CML_LEFT_GO:
         case CML_RIGHT_GO:
         {
+            ApplyBackspaceMenuShortcut(popup,
+                                       popupID == CML_LEFT_GO ? CM_LPARENTDIR : CM_RPARENTDIR,
+                                       popupID == CML_LEFT_GO ? CM_LBACK : CM_RBACK);
+
             static int GO_ITEMS_COUNT = -1;
 
             int count = popup->GetItemCount();
@@ -9786,6 +10362,13 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
 
             Plugins.InitMenuItems(HWindow, popup);
             popup->AssignHotKeys();
+            break;
+        }
+
+        case CML_EXTENSIONS:
+        {
+            HWND parent = GetActivePanel() != NULL ? GetAncestor(GetActivePanel()->HWindow, GA_ROOT) : HWindow;
+            FillExtensionsMenu(parent, popup);
             break;
         }
 
@@ -10809,9 +11392,27 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
         break;
     }
 
+    case WM_USER_OPERATIONRECOVERY:
+    {
+        if (OperationRecoveryOffered)
+            return 0;
+        if (!IsWindowVisible(HWindow) || IsIconic(HWindow))
+        {
+            OperationRecoveryWhenVisible = TRUE;
+            return 0;
+        }
+        OperationRecoveryOffered = TRUE;
+        OperationRecoveryWhenVisible = FALSE;
+        OperationJournalOfferRecovery(HWindow);
+        return 0;
+    }
+
     case WM_ACTIVATE:
     {
         int active = LOWORD(wParam);
+        if (OperationRecoveryWhenVisible && active != WA_INACTIVE &&
+            IsWindowVisible(HWindow) && !IsIconic(HWindow))
+            PostMessage(HWindow, WM_USER_OPERATIONRECOVERY, 0, 0);
         if (active == WA_INACTIVE)
             CacheNextSetFocus = TRUE; // for a smooth switch to Salamander; otherwise focus would be drawn aggressively (like old versions)
         else
@@ -11115,6 +11716,8 @@ MENU_TEMPLATE_ITEM AddToSystemMenu[] =
         {
             PostMessage(HWindow, WM_USER_DRIVES_CHANGE, 0, 0);
         }
+        if (WslDistributionSignatureChanged())
+            PostMessage(HWindow, WM_USER_DRIVES_CHANGE, 0, 0);
 
         SetCursor(oldCur);
         return 0;

@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-02 | Place the WSL block by the Change Drive order. | The checkbox gates the menu and the bar, and an empty block adds no separator. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-12-02 | List installed WSL distributions in Change Drive. | Open \\wsl.localhost roots from the menu and optional Drive Bar without starting a distro to enumerate it. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-11-27 | Nest extension menus and preserve Change Drive actions. | Keep command routing valid, move the API separator, and retain the parent drive action on click. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Attach and dispatch the Salamatrix Change Drive cascade. | Use a real submenu, retain its icons through tracking, and route commands through the plugin menu dispatcher. | | openrouter/openai/gpt-6-luna-pro |
 // | 2026-11-09 | Allow Hot Paths to precede plug-in items in Change Drive. | Reorder the two menu blocks when configured while preserving the default order and Drive Bar behavior. | https://github.com/KRtkovo-eu-AI/salamander/issues/772 | GPT-6 (Codex) |
 // | 2026-11-05 | Survive faulty shell extension SEH in drive menus. | Drive context-menu QueryContextMenu/InvokeCommand must not terminate. | https://github.com/KRtkovo-eu-AI/salamander/issues/773 | Composer |
 // CommentsTranslationProject: TRANSLATED
@@ -10,6 +14,7 @@
 
 #include "menu.h"
 #include "drivelst.h"
+#include "wslnav.h"
 #include "drivefreespace.h"
 #include "drivefreespace_text.h"
 
@@ -1075,6 +1080,7 @@ CDrivesList::CDrivesList(CFilesWindow* filesWindow, const char* currentPath,
     CALL_STACK_MESSAGE_NONE
     Drives = new TDirectArray<CDriveData>(30, 30);
     MenuPopup = NULL;
+    NextPluginMenuCommandId = 0x7F000000u;
     FilesWindow = filesWindow;
     DriveType = driveType;
     DriveTypeParam = driveTypeParam;
@@ -1084,6 +1090,7 @@ CDrivesList::CDrivesList(CFilesWindow* filesWindow, const char* currentPath,
     FromContextMenu = fromContextMenu;
     CachedDrivesMask = 0;
     CachedCloudStoragesMask = 0;
+    CachedWslSignature = NULL;
 
     // standardne nejde o post-cmd, proto nulujeme
     *PostCmd = 0;
@@ -1898,6 +1905,93 @@ void CDrivesList::AddToDrives(CDriveData& drv, int textResId, char hotkey, CDriv
     Drives->Add(drv);
 }
 
+static HICON LoadWslDistributionIcon(int iconSize)
+{
+    SHFILEINFOW info;
+    memset(&info, 0, sizeof(info));
+    // USEFILEATTRIBUTES keeps this on a generic folder icon. Opening
+    // \\wsl.localhost here would start the distribution just to paint a menu.
+    if (SHGetFileInfoW(L"wsl-distribution", FILE_ATTRIBUTE_DIRECTORY, &info, sizeof(info),
+                       SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) != 0 &&
+        info.hIcon != NULL)
+    {
+        HANDLES_ADD(__htIcon, __hoLoadImage, info.hIcon);
+        return info.hIcon;
+    }
+    return SalLoadIcon(ImageResDLL, 112, iconSize);
+}
+
+static std::string WslWideToUtf8(const std::wstring& text)
+{
+    if (text.empty())
+        return std::string();
+    const int count = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, NULL, 0, NULL, NULL);
+    if (count <= 1)
+        return std::string();
+    std::string utf8(static_cast<size_t>(count - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, &utf8[0], count, NULL, NULL);
+    return utf8;
+}
+
+void CDrivesList::AddWslDistributions(CDriveData& drv, BOOL getGrayIcons, BOOL forDriveBar)
+{
+    if (CachedWslSignature != NULL)
+        free(CachedWslSignature);
+    CachedWslSignature = BuildWslDistributionSignatureAlloc();
+    (void)forDriveBar;
+    if (!Configuration.ChangeDriveShowWslDriveBar)
+        return;
+
+    std::vector<std::wstring> names;
+    EnumerateInstalledWslDistributions(names);
+    if (names.empty())
+        return;
+
+    CDriveData separator;
+    ZeroMemory(&separator, sizeof(separator));
+    separator.DriveType = drvtSeparator;
+    // Add the separator only with the first real distribution. An empty block
+    // must not leave a blank line in the menu.
+    BOOL separatorPending = Drives->Count > 0 && !IsLastItemSeparator();
+
+    const int iconSize = GetIconSizeForSystemDPI(ICONSIZE_16);
+    for (size_t index = 0; index < names.size(); ++index)
+    {
+        const std::string unc = WslWideToUtf8(WslDistributionUncRoot(names[index].c_str()));
+        std::string caption = WslWideToUtf8(names[index]);
+        if (unc.empty() || caption.empty())
+            continue;
+        std::string escaped;
+        escaped.reserve(caption.size() + 4);
+        for (size_t character = 0; character < caption.size(); ++character)
+        {
+            if (caption[character] == '&')
+                escaped.push_back('&');
+            escaped.push_back(caption[character]);
+        }
+        drv.MountPointPath = DupStr(unc.c_str());
+        if (drv.MountPointPath == NULL)
+        {
+            TRACE_E(LOW_MEMORY);
+            continue;
+        }
+        HICON icon = LoadWslDistributionIcon(iconSize);
+        if (icon == NULL)
+        {
+            free(drv.MountPointPath);
+            drv.MountPointPath = NULL;
+            continue;
+        }
+        if (separatorPending)
+        {
+            Drives->Add(separator);
+            separatorPending = FALSE;
+        }
+        AddToDrives(drv, 0, 0, drvtWsl, getGrayIcons, icon, TRUE, escaped.c_str());
+        drv.MountPointPath = NULL;
+    }
+}
+
 BOOL CDrivesList::BuildData(BOOL noTimeout, TDirectArray<CDriveData>* copyDrives,
                             DWORD copyCachedDrivesMask, BOOL getGrayIcons, BOOL forDriveBar)
 {
@@ -1974,8 +2068,6 @@ BOOL CDrivesList::BuildData(BOOL noTimeout, TDirectArray<CDriveData>* copyDrives
         }
         return TRUE;
     };
-
-    BOOL hotPathsAdded = FALSE;
 
     if (copyDrives != NULL) // optimization: data is just copied (e.g. it's the second Drives Bar, so we copy the data from the first Drives Bar, for which we got it from the system a few ms ago)
     {
@@ -2242,15 +2334,9 @@ BOOL CDrivesList::BuildData(BOOL noTimeout, TDirectArray<CDriveData>* copyDrives
             Drives->Insert(firstMountPointIndex, drvSeparator);
     }
 
-    if (!forDriveBar && Configuration.ChangeDriveHotPathsFirst)
+    const int drivesBeforeMenuBlocks = Drives->Count;
+    auto addPluginBlock = [&](BOOL insertWslForDriveBar) -> BOOL
     {
-        if (!addHotPaths())
-            return FALSE;
-        hotPathsAdded = TRUE;
-        if (hasHotPaths && Drives->Count > 0 && !IsLastItemSeparator())
-            Drives->Add(drvSeparator);
-    }
-
     // we will add disconnected and active FS
     drv.Accessible = FALSE;
     drv.Shared = FALSE;
@@ -2452,6 +2538,11 @@ BOOL CDrivesList::BuildData(BOOL noTimeout, TDirectArray<CDriveData>* copyDrives
             delete sqlite3_Dyn_InOut; // release sqlite.dll which is no longer needed
     }
 
+    // The Drive Bar keeps distributions beside the other extra buttons.
+    // The Change Drive menu inserts them later, as their own ordered block.
+    if (insertWslForDriveBar)
+        AddWslDistributions(drv, getGrayIcons, TRUE);
+
     // adding Network Neighborhood
     CPluginData* nethoodPlugin = NULL;
     BOOL existsNethoodPlugin = Plugins.GetFirstNethoodPluginFSName(NULL, &nethoodPlugin);
@@ -2497,10 +2588,23 @@ BOOL CDrivesList::BuildData(BOOL noTimeout, TDirectArray<CDriveData>* copyDrives
     {
         if (CurrentPath[0] != 0) // only if we have a path (it's not ptPluginFS)
         {
-            if (currentDiskIndex != -1)
-                FocusIndex = currentDiskIndex;
-            if (FocusIndex == -1 && neighborhoodIndex != -1)
-                FocusIndex = neighborhoodIndex;
+        int wslIndex = -1;
+        for (int wslItem = 0; wslItem < Drives->Count; ++wslItem)
+        {
+            CDriveData* wslDrive = &Drives->At(wslItem);
+            if (wslDrive->DriveType == drvtWsl &&
+                WslUncMatchesPanelPath(CurrentPath, wslDrive->MountPointPath))
+            {
+                wslIndex = wslItem;
+                break;
+            }
+        }
+        if (wslIndex != -1)
+            FocusIndex = wslIndex;
+        else if (currentDiskIndex != -1)
+            FocusIndex = currentDiskIndex;
+        else if (neighborhoodIndex != -1)
+            FocusIndex = neighborhoodIndex;
         }
     }
 
@@ -2568,10 +2672,41 @@ BOOL CDrivesList::BuildData(BOOL noTimeout, TDirectArray<CDriveData>* copyDrives
             return FALSE;
         }
     }
+    return TRUE;
+    };
 
-    // Load Hot Paths after plug-in items by default; menu ordering does not affect the Drive Bar.
-    if (!hotPathsAdded && !addHotPaths())
-        return FALSE;
+    if (forDriveBar)
+    {
+        // Drive Bar buttons stay in their historical places. Menu ordering does not move them.
+        if (!addPluginBlock(TRUE))
+            return FALSE;
+        if (!addHotPaths())
+            return FALSE;
+    }
+    else
+    {
+        Configuration.NormalizeChangeDriveBlockOrder();
+        const char* blockOrder = Configuration.ChangeDriveBlockOrder;
+        for (const char* block = blockOrder; *block != 0; ++block)
+        {
+            if (*block == 'p')
+            {
+                // A preceding Hot Path or WSL block needs a separator before plug-in items.
+                // The default order starts with plug-ins, so drives stay directly above them.
+                if (Drives->Count > drivesBeforeMenuBlocks && !IsLastItemSeparator())
+                    Drives->Add(drvSeparator);
+                if (!addPluginBlock(FALSE))
+                    return FALSE;
+            }
+            else if (*block == 'h')
+            {
+                if (!addHotPaths())
+                    return FALSE;
+            }
+            else if (*block == 'w')
+                AddWslDistributions(drv, getGrayIcons, FALSE);
+        }
+    }
 
     // we don't want a separator at the end
     if (Drives->Count > 0 && IsLastItemSeparator())
@@ -2594,7 +2729,8 @@ void CDrivesList::DestroyDrives(TDirectArray<CDriveData>* drives)
         {
             if (drives->At(i).DriveText != NULL)
                 free(drives->At(i).DriveText);
-            if (drives->At(i).DriveType == drvtMountPoint && drives->At(i).MountPointPath != NULL)
+            if ((drives->At(i).DriveType == drvtMountPoint || drives->At(i).DriveType == drvtWsl) &&
+                drives->At(i).MountPointPath != NULL)
             {
                 free(drives->At(i).MountPointPath);
                 drives->At(i).MountPointPath = NULL;
@@ -2708,6 +2844,7 @@ static void GetDriveMenuFreeSpaceToolTip(void* context, DWORD itemID, char* text
 BOOL CDrivesList::LoadMenuFromData()
 {
     CALL_STACK_MESSAGE1("CDrivesList::LoadMenuFromData()");
+    PluginMenuCommands.clear();
     MENU_ITEM_INFO mii;
     int i;
     for (i = 0; i < Drives->Count; i++)
@@ -2738,10 +2875,150 @@ BOOL CDrivesList::LoadMenuFromData()
             if (item->DriveType == drvtPluginFSInOtherPanel)
                 mii.State |= MFS_DISABLED | MFS_GRAYED;
         }
+
+        CMenuPopup* pluginSubMenu = NULL;
+        HIMAGELIST pluginMenuImages = NULL;
+        HIMAGELIST pluginMenuHotImages = NULL;
+        if (item->DriveType == drvtPluginCmd && item->DLLName != NULL)
+        {
+            CPluginData* pluginData = Plugins.GetPluginData(item->DLLName);
+            if (pluginData != NULL && pluginData->GetLoaded())
+            {
+#ifdef new
+#undef new
+#define RESTORE_NEW_DRIVE_CHANGE_SUBMENU
+#endif
+                pluginSubMenu = new (std::nothrow) CMenuPopup();
+#ifdef RESTORE_NEW_DRIVE_CHANGE_SUBMENU
+#define new new (_NORMAL_BLOCK, __FILE__, __LINE__)
+#undef RESTORE_NEW_DRIVE_CHANGE_SUBMENU
+#endif
+                if (pluginSubMenu != NULL &&
+                    pluginData->BuildChangeDriveMenu(
+                        FilesWindow->HWindow, pluginSubMenu,
+                        &pluginMenuImages, &pluginMenuHotImages) &&
+                    pluginSubMenu->GetItemCount() > 0)
+                {
+                    pluginSubMenu->SetImageList(pluginMenuImages, TRUE);
+                    pluginSubMenu->SetHotImageList(pluginMenuHotImages, TRUE);
+                    mii.Mask |= MENU_MASK_SUBMENU;
+                    mii.SubMenu = pluginSubMenu;
+                }
+                else
+                {
+                    delete pluginSubMenu;
+                    pluginSubMenu = NULL;
+                    if (pluginMenuImages != NULL)
+                        ImageList_Destroy(pluginMenuImages);
+                    if (pluginMenuHotImages != NULL &&
+                        pluginMenuHotImages != pluginMenuImages)
+                        ImageList_Destroy(pluginMenuHotImages);
+                    pluginMenuImages = NULL;
+                    pluginMenuHotImages = NULL;
+                }
+            }
+        }
+
         if (!MenuPopup->InsertItem(i, TRUE, &mii))
+        {
+            // Match the plug-in menu builder's ownership rule for failed inserts.
+            if (pluginSubMenu != NULL)
+                delete pluginSubMenu;
+            if (pluginMenuImages != NULL)
+                ImageList_Destroy(pluginMenuImages);
+            if (pluginMenuHotImages != NULL &&
+                pluginMenuHotImages != pluginMenuImages)
+                ImageList_Destroy(pluginMenuHotImages);
             return FALSE;
+        }
+        if (pluginSubMenu != NULL)
+        {
+            // This submenu is populated eagerly and owns no menu-loop image cleanup.
+            if (!MenuPopup->SetItemClickCommand(i, TRUE))
+                return FALSE;
+            pluginSubMenu->SetPopupID(0);
+            if (pluginMenuImages != NULL || pluginMenuHotImages != NULL)
+            {
+                CDriveMenuImageLists imageLists;
+                imageLists.ImageList = pluginMenuImages;
+                imageLists.HotImageList = pluginMenuHotImages;
+                PluginMenuImageLists.push_back(imageLists);
+            }
+            if (!MapPluginMenuCommands(pluginSubMenu, item->DLLName))
+                return FALSE;
+        }
     }
     return TRUE;
+}
+
+BOOL CDrivesList::MapPluginMenuCommands(CMenuPopup* menu, const char* dllName)
+{
+    if (menu == NULL || dllName == NULL)
+        return FALSE;
+    menu->SetPopupID(0);
+    for (int menuIndex = 0; menuIndex < menu->GetItemCount(); ++menuIndex)
+    {
+        MENU_ITEM_INFO commandInfo = {};
+        commandInfo.Mask = MENU_MASK_TYPE | MENU_MASK_ID | MENU_MASK_SUBMENU;
+        if (!menu->GetItemInfo(static_cast<DWORD>(menuIndex), TRUE, &commandInfo))
+            return FALSE;
+        if (commandInfo.Type == MENU_TYPE_SEPARATOR)
+            continue;
+        if (commandInfo.SubMenu != NULL &&
+            !MapPluginMenuCommands(
+                static_cast<CMenuPopup*>(commandInfo.SubMenu), dllName))
+            return FALSE;
+        if (commandInfo.ID == 0)
+            continue;
+
+        if (NextPluginMenuCommandId < 0x7F000000u ||
+            NextPluginMenuCommandId >= 0x7FFFFFFFu)
+        {
+            TRACE_E("Change Drive submenu command ID range exhausted");
+            return FALSE;
+        }
+        const DWORD menuId = NextPluginMenuCommandId++;
+        CDriveMenuCommand command;
+        command.MenuId = menuId;
+        command.CommandId = static_cast<int>(commandInfo.ID);
+        command.DLLName = dllName;
+        PluginMenuCommands.push_back(command);
+
+        MENU_ITEM_INFO remap = {};
+        remap.Mask = MENU_MASK_ID;
+        remap.ID = menuId;
+        if (!menu->SetItemInfo(static_cast<DWORD>(menuIndex), TRUE, &remap))
+        {
+            PluginMenuCommands.pop_back();
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+void CDrivesList::ReleasePluginMenuResources()
+{
+    PluginMenuCommands.clear();
+    for (size_t i = 0; i < PluginMenuImageLists.size(); ++i)
+    {
+        const CDriveMenuImageLists& imageLists = PluginMenuImageLists[i];
+        if (imageLists.ImageList != NULL)
+            ImageList_Destroy(imageLists.ImageList);
+        if (imageLists.HotImageList != NULL &&
+            imageLists.HotImageList != imageLists.ImageList)
+            ImageList_Destroy(imageLists.HotImageList);
+    }
+    PluginMenuImageLists.clear();
+    NextPluginMenuCommandId = 0x7F000000u;
+}
+
+CDrivesList::~CDrivesList()
+{
+    ReleasePluginMenuResources();
+    if (CachedWslSignature != NULL)
+        free(CachedWslSignature);
+    delete Drives;
+    Drives = NULL;
 }
 
 BOOL CDrivesList::ExecuteItem(int index, HWND hwnd, const RECT* exclude, BOOL* fromDropDown)
@@ -2875,6 +3152,7 @@ BOOL CDrivesList::ExecuteItem(int index, HWND hwnd, const RECT* exclude, BOOL* f
     }
 
     case drvtMountPoint:
+    case drvtWsl:
     {
         if (item->MountPointPath == NULL)
             ret = FALSE;
@@ -2950,6 +3228,7 @@ BOOL CDrivesList::Track()
     {
         delete MenuPopup;
         MenuPopup = NULL;
+        ReleasePluginMenuResources();
         return FALSE;
     }
 
@@ -2962,6 +3241,7 @@ BOOL CDrivesList::Track()
         DestroyData();
         delete MenuPopup;
         MenuPopup = NULL;
+        ReleasePluginMenuResources();
         return FALSE;
     }
 
@@ -2975,12 +3255,60 @@ BOOL CDrivesList::Track()
 
     // let the returning variable be set
     if (cmd != 0)
-        if (!ExecuteItem(cmd - 1, NULL, NULL, NULL))
+    {
+        bool pluginMenuCommand = false;
+        for (size_t i = 0; i < PluginMenuCommands.size(); ++i)
+        {
+            if (PluginMenuCommands[i].MenuId == cmd)
+            {
+                pluginMenuCommand = true;
+                break;
+            }
+        }
+        if (!pluginMenuCommand && !ExecuteItem(cmd - 1, NULL, NULL, NULL))
             cmd = 0;
+    }
 
     DestroyData();
     delete MenuPopup;
     MenuPopup = NULL;
+    if (cmd != 0)
+    {
+        for (size_t i = 0; i < PluginMenuCommands.size(); ++i)
+        {
+            if (PluginMenuCommands[i].MenuId != cmd)
+                continue;
+            const CDriveMenuCommand selectedCommand = PluginMenuCommands[i];
+            CPluginData* pluginData =
+                Plugins.GetPluginData(selectedCommand.DLLName);
+            if (pluginData != NULL && pluginData->GetLoaded())
+            {
+                const int pluginIndex = Plugins.GetIndex(
+                    pluginData->GetPluginInterface()->GetInterface());
+                if (pluginIndex >= 0)
+                {
+                    BOOL unselect = FALSE;
+                    if (!pluginData->ExecuteMenuItem2(
+                            FilesWindow, FilesWindow->HWindow, pluginIndex,
+                            selectedCommand.CommandId, unselect))
+                    {
+                        pluginData->ExecuteToolbarCommand(
+                            FilesWindow, FilesWindow->HWindow, pluginIndex,
+                            selectedCommand.CommandId, unselect);
+                    }
+                    if (unselect)
+                    {
+                        FilesWindow->StoreSelection();
+                        FilesWindow->SetSel(FALSE, -1, TRUE);
+                        PostMessage(FilesWindow->HWindow, WM_USER_SELCHANGED, 0, 0);
+                    }
+                }
+            }
+            cmd = 0;
+            break;
+        }
+    }
+    ReleasePluginMenuResources();
 
     // synchronize drive bars once more (it could have changed during the menu)
     MainWindow->RebuildDriveBarsIfNeeded(TRUE, GetCachedDrivesMask(), // to speed up, we will use our cached masks
@@ -3014,6 +3342,7 @@ BOOL IncludeDriveInDriveBar(CDriveTypeEnum dt)
     case drvtMountPoint:
     case drvtNeighborhood:
     case drvtPluginCmd:
+    case drvtWsl:
         return TRUE;
     }
     return FALSE; // we don't want fs, ...
@@ -3063,7 +3392,7 @@ BOOL CDrivesList::FillDriveBar(CDriveBar* driveBar, BOOL bar2)
         {
             tii.Mask |= TLBI_MASK_TEXT;
             tii.Style |= TLBI_STYLE_SHOWTEXT;
-            if (item->DriveType == drvtMountPoint)
+            if (item->DriveType == drvtMountPoint || item->DriveType == drvtWsl)
             {
                 const char* text = item->DriveText;
                 if (*text == '\t')
@@ -3214,6 +3543,13 @@ BOOL CDrivesList::GetDriveBarToolTip(int index, char* text)
     {
         if (item->MountPointPath != NULL)
             lstrcpyn(text, item->MountPointPath, TOOLTIP_TEXT_MAX);
+        break;
+    }
+
+    case drvtWsl:
+    {
+        if (item->MountPointPath != NULL)
+            CopyStringTruncateUtf8(text, TOOLTIP_TEXT_MAX, item->MountPointPath);
         break;
     }
 
@@ -3493,8 +3829,10 @@ BOOL CDrivesList::OnContextMenu(BOOL posByMouse, int itemIndex, int panel, const
     case drvtOneDrive:
     case drvtOneDriveBus:
     case drvtOneDriveMenu:
+    case drvtWsl:
     {
-        // for user folders, Network, As Other Panel and Cloud Storages we can't do context menu
+        // A shell context menu on a WSL root would open \\wsl.localhost and start
+        // the distribution. User folders, Network, and cloud storage stay quiet too.
         return FALSE;
     }
 
@@ -3741,6 +4079,17 @@ BOOL CDrivesList::FindPanelPathIndex(CFilesWindow* panel, DWORD* index)
         {
             if (path[2] == '.' && path[3] == '\\' && path[4] != 0 && path[5] == ':')
                 return FALSE; // "\\.\C:\" type path
+            int wslItem;
+            for (wslItem = 0; wslItem < Drives->Count; wslItem++)
+            {
+                CDriveData* wslDrive = &Drives->At(wslItem);
+                if (wslDrive->DriveType == drvtWsl &&
+                    WslUncMatchesPanelPath(path, wslDrive->MountPointPath))
+                {
+                    *index = wslItem;
+                    return TRUE;
+                }
+            }
             CPluginData* nethoodPlugin = NULL;
             Plugins.GetFirstNethoodPluginFSName(NULL, &nethoodPlugin);
             int i;
@@ -3813,4 +4162,10 @@ DWORD
 CDrivesList::GetCachedCloudStoragesMask()
 {
     return CachedCloudStoragesMask;
+}
+
+const char*
+CDrivesList::GetCachedWslSignature()
+{
+    return CachedWslSignature != NULL ? CachedWslSignature : "";
 }

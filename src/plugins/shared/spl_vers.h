@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-11-27 | Version the Change Drive submenu callback. | The appended FS interface method must be gated before calling older plug-in vtables. | | openrouter/openai/gpt-6-luna-pro |
 // | 2026-11-04 | Rename the product to Open Samandarin. | Distinguish this community fork from upstream Open Salamander. | https://github.com/KRtkovo-eu-AI/salamander/issues/776 | Grok 4.7 |
 
 //****************************************************************************
@@ -29,7 +30,7 @@
 #define VERSINFO_SALAMANDER_MINORB 0
 
 #define VERSINFO_SAMANDARIN_MAJOR 0
-#define VERSINFO_SAMANDARIN_MINORA 16
+#define VERSINFO_SAMANDARIN_MINORA 17
 #define VERSINFO_SAMANDARIN_MINORB 0
 
 #if (VERSINFO_SAMANDARIN_MINORB == 0) // omit the trailing zero in the hundredths place: 2.50 -> 2.5
@@ -127,10 +128,11 @@
 // 195 = 5.0-samandarin-0.14
 // 196 = 5.0-samandarin-0.15
 // 197 = 5.0-samandarin-0.16
+// 198 = 5.0-samandarin-0.17
 
 // ! DULEZITE: nova cisla buildu je nutne zapsat do vetve "default", a pak
 //             teprve do vedlejsi vetve (kompletni seznam je jen v "default" vetvi)
-#define VERSINFO_BUILDNUMBER 197
+#define VERSINFO_BUILDNUMBER 198
 
 // VERSINFO_BETAVERSION_TXT:
 //
@@ -232,9 +234,11 @@
 //   104 - 5.0 per-monitor DPI window graphics
 //   105 - 5.0 Salamatrix service registry and panel-tab snapshot API
 //   106 - 5.0 CanOpenArchive on CPluginInterfaceForArchiverAbstract
+//   107 - 5.0 Change Drive submenu callback on CPluginInterfaceForFSAbstract
 
-#define LAST_VERSION_OF_SALAMANDER 106
+#define LAST_VERSION_OF_SALAMANDER 107
 #define SAL_SDK_VER_CANOPENARCHIVE 106
+#define SAL_SDK_VER_CHANGEDRIVEMENU 107
 #define REQUIRE_LAST_VERSION_OF_SALAMANDER "This plugin requires Open Samandarin 5.0 (" SAL_VER_PLATFORM ") or later."
 
 #endif // __SPL_VERS_H

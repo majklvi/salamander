@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-02 | Drop the operation journal whenever the configuration is new. | A clean configuration whose registry key opens must not inherit an older journal. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-12-02 | Drop a leftover operation journal on a new configuration. | The first start with default settings does not offer recovery for an older profile. | https://github.com/KRtkovo-eu-AI/salamander/issues/880 | Grok 4.7 |
+// | 2026-11-12 | Allow manual thin F5 pilot to use the existing test profile. | Run the protected-installation prototype without the automated private-hive fixture. | #731 | GPT-6 |
+// | 2026-11-12 | Isolate acceptance-test HKCU before application startup. | Avoid touching a user's configuration in the test-only host. | #731 | GPT-6 |
 // | 2026-11-07 | Defer the periodic Debug heap walk for large Find result sets. | Keep both Find and its worker responsive during large searches. | https://github.com/KRtkovo-eu-AI/salamander/issues/819 | GPT-6 (Codex) |
 // | 2026-11-05 | Survive faulty shell extension SEH when extracting icons. | GetFileIcon shell handlers must not terminate Salamander. | https://github.com/KRtkovo-eu-AI/salamander/issues/773 | Composer |
 // | 2026-11-04 | Bound language-load error strings with _snprintf_s. | CodeQL flagged unbounded sprintf on Configuration.SLGName/path. | | Composer |
@@ -10,6 +14,9 @@
 // | 2026-11-09 | Show Extension Bar at startup on clean configuration. | LoadConfig() returns FALSE on first launch (no registry), skipping the band loop; add Extension Bar creation to the startup recovery path in salamdr1.cpp. | | nvidia/nemotron-3.5-super-vl:free |
 
 #include "precomp.h"
+#if defined(SAM_UAC_THIN_COPY_TEST) && !defined(SAM_UAC_THIN_MANUAL_PILOT)
+#include "uac_thin_test_hive.h"
+#endif
 
 #include "langpack.h"
 
@@ -28,6 +35,7 @@
 #include "plugins.h"
 #include "fileswnd.h"
 #include "mainwnd.h"
+#include "opjournal.h"
 #include "shellib.h"
 #include "worker.h"
 #include "snooper.h"
@@ -271,6 +279,9 @@ static bool IsDriveFreeSpaceHelperLaunch()
 // nas vlastni vstupni bod, o ktery jsme si pozadali linker pomoci pragmy
 int MyEntryPoint()
 {
+#if defined(SAM_UAC_THIN_COPY_TEST) && !defined(SAM_UAC_THIN_MANUAL_PILOT)
+    if (!UacThinTestHive::Enter(false)) ExitProcess(70);
+#endif
 #ifdef X64_STRESS_TEST
     // alokacema vyzereme spodni 4GB pameti, aby dalsi alokace mely ukazatele vetsi nez DWORD
     X64StressTestAlloc();
@@ -5648,7 +5659,13 @@ FIND_NEW_SLG_FILE:
                 // dialog with system dark mode active (not an upgrade/auto-import).
                 BOOL applyDefaultDarkScheme = DarkModeShouldUseDarkColors() && !autoImportConfig &&
                                               currentCfgDoesNotExist;
-                if (!MainWindow->LoadConfig(currentCfgDoesNotExist, !importCfgFromFileWasSkipped ? &cmdLineParams : NULL))
+                const BOOL configLoaded = MainWindow->LoadConfig(currentCfgDoesNotExist, !importCfgFromFileWasSkipped ? &cmdLineParams : NULL);
+                // The journal lives in APPDATA, not in the configuration key. A new
+                // configuration can still open that key, so drop the file whenever
+                // this start is using default settings.
+                if (currentCfgDoesNotExist || !configLoaded)
+                    OperationJournalDiscard();
+                if (!configLoaded)
                 {
                     setActivePanelAndPanelPaths = TRUE;
                     UpdateDefaultColors(CurrentColors, MainWindow->HighlightMasks, FALSE, TRUE);

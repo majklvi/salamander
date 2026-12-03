@@ -2,6 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // | Date | Summary | Reason | Ticket | Model |
+// | 2026-12-02 | Allocate the Change Drive order header without throwing. | A failed header allocation stays on the existing low-memory path. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-12-02 | Show WSL in the order list only while its checkbox is on. | The row is not offered when Windows Subsystem for Linux is turned off. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-12-02 | Replace the Change Drive order combo with a movable list. | Plugin items, Hot Paths, and WSL can be arranged, and the WSL checkbox follows availability. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-12-02 | Save the WSL Drive Bar checkbox and refresh the bars. | Turning the option on or off updates the buttons immediately. | https://github.com/KRtkovo-eu-AI/salamander/issues/881 | Grok 4.7 |
+// | 2026-11-27 | Delete selected file-association patterns as complete rows. | Confirm and remove every action for selected patterns while preserving Set Unassigned for individual targets. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Make Add reliably start a blank custom-handler draft. | Clear the list selection before committing draft state and clearing its fields. | | openrouter/openai/gpt-6-luna-pro |
+// | 2026-11-27 | Add creation and safe confirmed deletion for custom handlers. | Manage viewer/editor handlers directly from their detail pages without orphaning File Associations. | | openrouter/openai/gpt-6-luna-pro |
 // | 2026-11-13 | Mark edited association controls as user overrides during validation. | Keep Configuration OK and page navigation from saving visible targets without projecting them into file actions. |  | openrouter/openai/gpt-6-luna-pro |
 // | 2026-11-10 | Unify association status, badge color, and conflict filtering. | Apply the same User-first status calculation to the badge, counts, and Conflicts checkbox. | https://github.com/KRtkovo-eu-AI/salamander/issues/733 | GPT-6 |
 // | 2026-11-10 | Prioritize effective user provenance in matrix badges. | Show User after an override replaces a default/plugin association while retaining Conflict for any unresolved action on the same pattern. | https://github.com/KRtkovo-eu-AI/salamander/issues/733 | GPT-6 |
@@ -90,6 +97,7 @@
 #include "mainwnd.h"
 #include "edtlbwnd.h"
 #include "cfgdlg.h"
+#include "wslnav.h"
 #include "drivefreespace.h"
 #include "dialogs.h"
 #include "pluginsecurity.h"
@@ -6232,7 +6240,6 @@ INT_PTR CCfgPageFileAssociations::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lP
             break;
         }
         case IDB_FILEASSOCIATION_DELETE:
-            if (Selected >= 0 && Selected < static_cast<int>(Rows.size()))
             {
                 HWND matrix = GetDlgItem(HWindow, IDL_FILEASSOCIATIONS);
                 std::vector<std::string> selectedPatterns;
@@ -6246,23 +6253,36 @@ INT_PTR CCfgPageFileAssociations::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lP
                     selectedItem.iItem = row;
                     if (ListView_GetItem(matrix, &selectedItem) && selectedItem.lParam >= 0 &&
                         selectedItem.lParam < static_cast<LPARAM>(MatrixRows.size()))
-                        selectedPatterns.push_back(MatrixRows[selectedItem.lParam].Pattern);
+                    {
+                        const std::string& pattern = MatrixRows[selectedItem.lParam].Pattern;
+                        if (std::find(selectedPatterns.begin(), selectedPatterns.end(), pattern) ==
+                            selectedPatterns.end())
+                            selectedPatterns.push_back(pattern);
+                    }
                 }
-                if (selectedPatterns.size() > 1)
+
+                if (selectedPatterns.empty() && SelectedMatrixRow >= 0 &&
+                    SelectedMatrixRow < static_cast<int>(MatrixRows.size()))
+                    selectedPatterns.push_back(MatrixRows[SelectedMatrixRow].Pattern);
+                if (selectedPatterns.empty() && Selected >= 0 &&
+                    Selected < static_cast<int>(Rows.size()))
+                    selectedPatterns.push_back(Rows[Selected].Pattern);
+
+                if (!selectedPatterns.empty() &&
+                    SalMessageBox(HWindow, LoadStr(IDS_FILEASSOCIATION_DELETE_PATTERN_CONFIRM),
+                                  LoadStr(IDS_QUESTION),
+                                  MB_YESNO | MSGBOXEX_ESCAPEENABLED | MB_DEFBUTTON2 |
+                                      MB_ICONQUESTION) == IDYES)
                 {
                     for (size_t i = Rows.size(); i > 0; --i)
-                        if (std::find(selectedPatterns.begin(), selectedPatterns.end(), Rows[i - 1].Pattern) != selectedPatterns.end() &&
-                            Rows[i - 1].AssociationCategory == static_cast<Salamander::FileAssociations::Category>(SelectedCategory) &&
-                            (SelectedCategory != static_cast<int>(Salamander::FileAssociations::Category::PanelArchive) ||
-                             Rows[i - 1].Operation == static_cast<Salamander::FileAssociations::PanelOperation>(SelectedOperation)))
+                        if (std::find(selectedPatterns.begin(), selectedPatterns.end(),
+                                      Rows[i - 1].Pattern) != selectedPatterns.end())
                             Rows.erase(Rows.begin() + i - 1);
+
+                    Selected = -1;
+                    SelectedMatrixRow = -1;
+                    RefreshList();
                 }
-                else
-                    Rows.erase(Rows.begin() + Selected);
-                if (Selected >= static_cast<int>(Rows.size()))
-                    Selected = static_cast<int>(Rows.size()) - 1;
-                SelectedMatrixRow = -1;
-                RefreshList();
             }
             break;
         case IDB_FILEASSOCIATION_RESET:
@@ -6932,7 +6952,7 @@ CCfgPageCustomHandlers::CCfgPageCustomHandlers(BOOL viewers)
                            viewers ? IDD_CFGPAGE_CUSTOMVIEWERS : IDD_CFGPAGE_CUSTOMEDITORS,
                            viewers ? IDD_CFGPAGE_CUSTOMVIEWERS : IDD_CFGPAGE_CUSTOMEDITORS,
                            PSP_USETITLE, NULL),
-      Viewers(viewers), SelectedRow(-1)
+      Viewers(viewers), SelectedRow(-1), AddingNew(FALSE)
 {
 }
 
@@ -6944,9 +6964,11 @@ void CCfgPageCustomHandlers::Transfer(CTransferInfo& ti)
             ? Salamander::FileAssociations::CustomHandlerKind::Viewer
             : Salamander::FileAssociations::CustomHandlerKind::Editor;
         Handlers = Salamander::FileAssociations::GetCustomHandlers(kind);
-        RefreshList();
         SelectedRow = Handlers.empty() ? -1 : 0;
+        AddingNew = FALSE;
+        RefreshList();
         LoadSelected();
+        UpdateButtons();
     }
     else
     {
@@ -6999,6 +7021,88 @@ void CCfgPageCustomHandlers::LoadSelected()
     SetDlgItemText(HWindow, IDE_INITDIR, item.InitDir.c_str());
 }
 
+void CCfgPageCustomHandlers::BeginNew()
+{
+    HWND list = GetDlgItem(HWindow, IDL_CUSTOM_HANDLERS);
+    if (list != NULL)
+        ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+
+    // Deselecting the list can synchronously notify the dialog. Commit the new
+    // draft state afterwards so a list notification cannot restore the old row.
+    SelectedRow = -1;
+    AddingNew = TRUE;
+    SetDlgItemText(HWindow, IDE_CUSTOM_HANDLER_NAME, "");
+    SetDlgItemText(HWindow, IDE_COMMAND, "");
+    SetDlgItemText(HWindow, IDE_ARGUMENTS, "");
+    SetDlgItemText(HWindow, IDE_INITDIR, "");
+    UpdateButtons();
+    SetFocus(GetDlgItem(HWindow, IDE_CUSTOM_HANDLER_NAME));
+}
+
+void CCfgPageCustomHandlers::DeleteCurrent()
+{
+    if (SelectedRow < 0 || SelectedRow >= static_cast<int>(Handlers.size()))
+        return;
+
+    Salamander::FileAssociations::CFileAssociationModel associations;
+    if (!Salamander::FileAssociations::CopyCanonicalAssociationsForConfiguration(
+            &associations, NULL))
+    {
+        SalMessageBox(HWindow, LoadStr(IDS_CUSTOM_HANDLER_ASSOCIATIONS_UNAVAILABLE),
+                      LoadStr(IDS_ERRORTITLE), MB_OK | MB_ICONEXCLAMATION);
+        return;
+    }
+    const Salamander::FileAssociations::TargetKind targetKind = Viewers
+        ? Salamander::FileAssociations::TargetKind::CustomViewer
+        : Salamander::FileAssociations::TargetKind::CustomEditor;
+    for (size_t i = 0; i < associations.Associations().size(); ++i)
+    {
+        const Salamander::FileAssociations::Association& association =
+            associations.Associations()[i];
+        if (association.AssociationTarget.Kind == targetKind &&
+            _stricmp(association.AssociationTarget.StableId.c_str(),
+                     Handlers[SelectedRow].Id.c_str()) == 0)
+        {
+            SalMessageBox(HWindow, LoadStr(IDS_CUSTOM_HANDLER_IN_USE),
+                          LoadStr(IDS_ERRORTITLE), MB_OK | MB_ICONEXCLAMATION);
+            return;
+        }
+    }
+
+    if (SalMessageBox(HWindow, LoadStr(IDS_CUSTOM_HANDLER_DELETE_CONFIRM), LoadStr(IDS_QUESTION),
+                      MB_YESNO | MSGBOXEX_ESCAPEENABLED | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+        return;
+
+    std::vector<Salamander::FileAssociations::CustomHandler> replacement = Handlers;
+    replacement.erase(replacement.begin() + SelectedRow);
+    const Salamander::FileAssociations::CustomHandlerKind kind = Viewers
+        ? Salamander::FileAssociations::CustomHandlerKind::Viewer
+        : Salamander::FileAssociations::CustomHandlerKind::Editor;
+    std::string error;
+    if (!Salamander::FileAssociations::ReplaceCustomHandlers(kind, replacement, &error))
+    {
+        SalMessageBox(HWindow, LoadStr(IDS_CUSTOM_HANDLER_INVALID), LoadStr(IDS_ERRORTITLE),
+                      MB_OK | MB_ICONEXCLAMATION);
+        return;
+    }
+
+    Handlers.swap(replacement);
+    if (Handlers.empty())
+        SelectedRow = -1;
+    else if (SelectedRow >= static_cast<int>(Handlers.size()))
+        SelectedRow = static_cast<int>(Handlers.size()) - 1;
+    AddingNew = FALSE;
+    RefreshList();
+    LoadSelected();
+    UpdateButtons();
+}
+
+void CCfgPageCustomHandlers::UpdateButtons()
+{
+    const BOOL validItem = SelectedRow >= 0 && SelectedRow < static_cast<int>(Handlers.size());
+    EnableWindow(GetDlgItem(HWindow, IDB_CUSTOM_HANDLER_DELETE), validItem && !AddingNew);
+}
+
 void CCfgPageCustomHandlers::SaveCurrent()
 {
     std::vector<char> name(SAL_MAX_PATH), command(SAL_MAX_PATH), arguments(SAL_MAX_PATH), initDir(SAL_MAX_PATH);
@@ -7020,16 +7124,19 @@ void CCfgPageCustomHandlers::SaveCurrent()
         return;
 
     int existingRow = -1;
-    if (SelectedRow >= 0 && SelectedRow < static_cast<int>(Handlers.size()) &&
-        _stricmp(Handlers[SelectedRow].Name.c_str(), name.data()) == 0)
-        existingRow = SelectedRow;
-    else
-        for (size_t i = 0; i < Handlers.size(); ++i)
-            if (_stricmp(Handlers[i].Name.c_str(), name.data()) == 0)
-            {
-                existingRow = static_cast<int>(i);
-                break;
-            }
+    if (!AddingNew)
+    {
+        if (SelectedRow >= 0 && SelectedRow < static_cast<int>(Handlers.size()) &&
+            _stricmp(Handlers[SelectedRow].Name.c_str(), name.data()) == 0)
+            existingRow = SelectedRow;
+        else
+            for (size_t i = 0; i < Handlers.size(); ++i)
+                if (_stricmp(Handlers[i].Name.c_str(), name.data()) == 0)
+                {
+                    existingRow = static_cast<int>(i);
+                    break;
+                }
+    }
 
     Salamander::FileAssociations::CustomHandler handler;
     if (existingRow >= 0)
@@ -7083,8 +7190,10 @@ void CCfgPageCustomHandlers::SaveCurrent()
     }
     Handlers.swap(replacement);
     SelectedRow = savedRow;
+    AddingNew = FALSE;
     RefreshList();
     LoadSelected();
+    UpdateButtons();
 }
 
 INT_PTR CCfgPageCustomHandlers::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -7124,6 +7233,8 @@ INT_PTR CCfgPageCustomHandlers::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lPar
         SetDlgItemText(HWindow, IDC_STATIC_1, LoadStr(IDS_CUSTOM_HANDLER_DETAILS));
         SetDlgItemText(HWindow, IDC_STATIC_2, LoadStr(Viewers ? IDS_CUSTOM_HANDLER_VIEWERS_HELP
                                                               : IDS_CUSTOM_HANDLER_EDITORS_HELP));
+        SetDlgItemText(HWindow, IDB_CUSTOM_HANDLER_ADD_NEW, LoadStr(IDS_CUSTOM_HANDLER_ADD_NEW));
+        SetDlgItemText(HWindow, IDB_CUSTOM_HANDLER_DELETE, LoadStr(IDS_CUSTOM_HANDLER_DELETE));
         SetDlgItemText(HWindow, IDB_CUSTOM_HANDLER_SAVE, LoadStr(IDS_CUSTOM_HANDLER_SAVE));
         SendMessage(GetDlgItem(HWindow, IDE_CUSTOM_HANDLER_NAME), EM_LIMITTEXT, SAL_MAX_PATH - 1, 0);
         SendMessage(GetDlgItem(HWindow, IDE_COMMAND), EM_LIMITTEXT, SAL_MAX_PATH - 1, 0);
@@ -7133,9 +7244,20 @@ INT_PTR CCfgPageCustomHandlers::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lPar
         ChangeToArrowButton(HWindow, IDB_BROWSEARGUMENTS);
         ChangeToArrowButton(HWindow, IDB_BROWSEINITDIR);
         ElasticVerticalLayout(1, IDL_CUSTOM_HANDLERS);
+        UpdateButtons();
         break;
     }
     case WM_COMMAND:
+        if (LOWORD(wParam) == IDB_CUSTOM_HANDLER_ADD_NEW && HIWORD(wParam) == BN_CLICKED)
+        {
+            BeginNew();
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDB_CUSTOM_HANDLER_DELETE && HIWORD(wParam) == BN_CLICKED)
+        {
+            DeleteCurrent();
+            return 0;
+        }
         if (LOWORD(wParam) == IDB_CUSTOM_HANDLER_SAVE && HIWORD(wParam) == BN_CLICKED)
         {
             SaveCurrent();
@@ -7170,7 +7292,9 @@ INT_PTR CCfgPageCustomHandlers::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lPar
             if ((changed->uNewState & LVIS_SELECTED) != 0)
             {
                 SelectedRow = changed->iItem;
+                AddingNew = FALSE;
                 LoadSelected();
+                UpdateButtons();
             }
         }
         break;
@@ -7190,6 +7314,7 @@ INT_PTR CCfgPageCustomHandlers::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lPar
             SetWindowPos(save, NULL, client.right - rightMargin - (saveRect.right - saveRect.left),
                          saveRect.top, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+
         HWND list = GetDlgItem(HWindow, IDL_CUSTOM_HANDLERS);
         RECT listClient;
         if (list != NULL && GetClientRect(list, &listClient) && Header_GetItemCount(ListView_GetHeader(list)) == 4)
@@ -9700,6 +9825,212 @@ CCfgPageChangeDrive::CCfgPageChangeDrive()
 {
     CharSize.cx = 0;
     CharSize.cy = 0;
+    HBlockList = NULL;
+    BlockHeader = NULL;
+    HiddenWslOrder = -1;
+}
+
+static void CopyChangeDriveBlockText(char* dest, int destChars, char block)
+{
+    const char* source = LoadStr(block == 'h' ? IDS_CHD_HOTPATHSFIRST : block == 'w' ? IDS_CHD_WSL
+                                                                                      : IDS_CHD_PLUGINFIRST);
+    int out = 0;
+    if (destChars <= 0)
+        return;
+    for (int index = 0; source != NULL && source[index] != 0 && out + 1 < destChars; ++index)
+    {
+        if (source[index] == '&' && source[index + 1] != '&')
+            continue;
+        if (source[index] == '&')
+            ++index;
+        dest[out++] = source[index];
+    }
+    dest[out] = 0;
+}
+
+void CCfgPageChangeDrive::FillBlockOrderList()
+{
+    if (HBlockList == NULL)
+        return;
+    Configuration.NormalizeChangeDriveBlockOrder();
+    ListView_DeleteAllItems(HBlockList);
+    const char* order = Configuration.ChangeDriveBlockOrder;
+    for (int index = 0; order[index] != 0; ++index)
+    {
+        char text[200];
+        CopyChangeDriveBlockText(text, sizeof(text), order[index]);
+        LVITEM item;
+        memset(&item, 0, sizeof(item));
+        item.mask = LVIF_TEXT | LVIF_PARAM;
+        item.iItem = index;
+        item.pszText = text;
+        item.lParam = (LPARAM)order[index];
+        ListView_InsertItem(HBlockList, &item);
+    }
+    if (ListView_GetItemCount(HBlockList) > 0)
+    {
+        ListView_SetItemState(HBlockList, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(HBlockList, 0, FALSE);
+    }
+    SyncWslBlockOrderRow();
+}
+
+static int FindChangeDriveBlockRow(HWND list, char block)
+{
+    if (list == NULL)
+        return -1;
+    const int count = ListView_GetItemCount(list);
+    for (int index = 0; index < count; ++index)
+    {
+        LVITEM item;
+        memset(&item, 0, sizeof(item));
+        item.mask = LVIF_PARAM;
+        item.iItem = index;
+        if (ListView_GetItem(list, &item) && (char)item.lParam == block)
+            return index;
+    }
+    return -1;
+}
+
+void CCfgPageChangeDrive::SyncWslBlockOrderRow()
+{
+    if (HBlockList == NULL)
+        return;
+    const BOOL showWsl = IsDlgButtonChecked(HWindow, IDC_CHD_SHOWWSLDRIVEBAR) == BST_CHECKED;
+    const int existing = FindChangeDriveBlockRow(HBlockList, 'w');
+    if (showWsl)
+    {
+        if (existing >= 0)
+        {
+            HiddenWslOrder = -1;
+            EnableBlockOrderButtons();
+            return;
+        }
+        const int count = ListView_GetItemCount(HBlockList);
+        int target = HiddenWslOrder;
+        if (target < 0 || target > count)
+            target = count;
+        char text[200];
+        CopyChangeDriveBlockText(text, sizeof(text), 'w');
+        LVITEM item;
+        memset(&item, 0, sizeof(item));
+        item.mask = LVIF_TEXT | LVIF_PARAM;
+        item.iItem = target;
+        item.pszText = text;
+        item.lParam = (LPARAM)'w';
+        ListView_InsertItem(HBlockList, &item);
+        ListView_SetItemState(HBlockList, target, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(HBlockList, target, FALSE);
+        HiddenWslOrder = -1;
+    }
+    else if (existing >= 0)
+    {
+        const UINT state = ListView_GetItemState(HBlockList, existing, LVIS_SELECTED | LVIS_FOCUSED);
+        HiddenWslOrder = existing;
+        ListView_DeleteItem(HBlockList, existing);
+        const int count = ListView_GetItemCount(HBlockList);
+        if ((state & LVIS_SELECTED) != 0 && count > 0)
+        {
+            const int select = existing < count ? existing : count - 1;
+            ListView_SetItemState(HBlockList, select, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(HBlockList, select, FALSE);
+        }
+    }
+    EnableBlockOrderButtons();
+}
+
+void CCfgPageChangeDrive::EnableBlockOrderButtons()
+{
+    if (BlockHeader == NULL || HBlockList == NULL)
+        return;
+    const int count = ListView_GetItemCount(HBlockList);
+    const int index = ListView_GetNextItem(HBlockList, -1, LVNI_SELECTED);
+    DWORD mask = 0;
+    if (index > 0)
+        mask |= TLBHDRMASK_TOP | TLBHDRMASK_UP;
+    if (index >= 0 && index + 1 < count)
+        mask |= TLBHDRMASK_DOWN | TLBHDRMASK_BOTTOM;
+    BlockHeader->EnableToolbar(mask);
+}
+
+void CCfgPageChangeDrive::MoveBlockOrder(BOOL up, BOOL toEnd)
+{
+    if (HBlockList == NULL)
+        return;
+    const int count = ListView_GetItemCount(HBlockList);
+    const int index = ListView_GetNextItem(HBlockList, -1, LVNI_SELECTED);
+    if (index < 0 || count < 2)
+        return;
+    int target = toEnd ? (up ? 0 : count - 1) : (up ? index - 1 : index + 1);
+    if (target < 0 || target >= count || target == index)
+        return;
+
+    LVITEM item;
+    memset(&item, 0, sizeof(item));
+    item.mask = LVIF_PARAM;
+    item.iItem = index;
+    if (!ListView_GetItem(HBlockList, &item))
+        return;
+    const char block = (char)item.lParam;
+    char text[200];
+    CopyChangeDriveBlockText(text, sizeof(text), block);
+    ListView_DeleteItem(HBlockList, index);
+    memset(&item, 0, sizeof(item));
+    item.mask = LVIF_TEXT | LVIF_PARAM;
+    item.iItem = target;
+    item.pszText = text;
+    item.lParam = (LPARAM)block;
+    ListView_InsertItem(HBlockList, &item);
+    ListView_SetItemState(HBlockList, target, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    ListView_EnsureVisible(HBlockList, target, FALSE);
+    SetFocus(HBlockList);
+    EnableBlockOrderButtons();
+}
+
+void CCfgPageChangeDrive::ReadBlockOrder(char* order, int orderChars)
+{
+    if (order == NULL || orderChars <= 1)
+        return;
+    order[0] = 0;
+    if (HBlockList == NULL)
+        return;
+    const int count = ListView_GetItemCount(HBlockList);
+    int out = 0;
+    for (int index = 0; index < count && out + 1 < orderChars; ++index)
+    {
+        LVITEM item;
+        memset(&item, 0, sizeof(item));
+        item.mask = LVIF_PARAM;
+        item.iItem = index;
+        if (!ListView_GetItem(HBlockList, &item))
+            continue;
+        const char block = (char)item.lParam;
+        if (block != 'p' && block != 'h' && block != 'w')
+            continue;
+        order[out++] = block;
+    }
+    order[out] = 0;
+    // The checkbox hides the WSL row. Put that block back at the index it had
+    // so OK does not move it to the end while the option is off.
+    if (HiddenWslOrder >= 0 && out + 1 < orderChars)
+    {
+        BOOL seenWsl = FALSE;
+        for (int index = 0; index < out; ++index)
+        {
+            if (order[index] == 'w')
+                seenWsl = TRUE;
+        }
+        if (!seenWsl)
+        {
+            int insertAt = HiddenWslOrder;
+            if (insertAt > out)
+                insertAt = out;
+            for (int index = out; index > insertAt; --index)
+                order[index] = order[index - 1];
+            order[insertAt] = 'w';
+            order[++out] = 0;
+        }
+    }
 }
 
 void CCfgPageChangeDrive::SetDrivesToListbox(int resID, DWORD drives)
@@ -9755,6 +10086,9 @@ void CCfgPageChangeDrive::Transfer(CTransferInfo& ti)
     int oldChangeDriveMountFoldersDriveBar = Configuration.ChangeDriveMountFoldersDriveBar;
     int oldChangeDriveShowWindowsSandbox = Configuration.ChangeDriveShowWindowsSandbox;
     int oldChangeDriveHotPathsFirst = Configuration.ChangeDriveHotPathsFirst;
+    int oldChangeDriveShowWslDriveBar = Configuration.ChangeDriveShowWslDriveBar;
+    char oldChangeDriveBlockOrder[sizeof(Configuration.ChangeDriveBlockOrder)];
+    lstrcpyn(oldChangeDriveBlockOrder, Configuration.ChangeDriveBlockOrder, sizeof(oldChangeDriveBlockOrder));
 
     if (Configuration.ChangeDriveMountFoldersMode == MOUNTED_VOLUME_PATH_MODE_NONE)
         Configuration.ChangeDriveMountFoldersName = TRUE;
@@ -9771,16 +10105,17 @@ void CCfgPageChangeDrive::Transfer(CTransferInfo& ti)
     ti.CheckBox(IDC_CHD_SHOWPICTURES, Configuration.ChangeDriveShowPictures);
     ti.CheckBox(IDC_CHD_SHOWVIDEOS, Configuration.ChangeDriveShowVideos);
     ti.CheckBox(IDC_CHD_SHOWANOTHER, Configuration.ChangeDriveShowAnother);
+    ti.CheckBox(IDC_CHD_SHOWWSLDRIVEBAR, Configuration.ChangeDriveShowWslDriveBar);
     ti.CheckBox(IDC_CHD_SHOWNET, Configuration.ChangeDriveShowNet);
     ti.CheckBox(IDC_CHD_SHOWCLOUDSTORAGE, Configuration.ChangeDriveCloudStorage);
 
     if (ti.Type == ttDataToWindow)
     {
-        SendDlgItemMessage(HWindow, IDC_CHD_BLOCKORDER, CB_RESETCONTENT, 0, 0);
-        SendDlgItemMessage(HWindow, IDC_CHD_BLOCKORDER, CB_ADDSTRING, 0, (LPARAM)LoadStr(IDS_CHD_PLUGINFIRST));
-        SendDlgItemMessage(HWindow, IDC_CHD_BLOCKORDER, CB_ADDSTRING, 0, (LPARAM)LoadStr(IDS_CHD_HOTPATHSFIRST));
-        SendDlgItemMessage(HWindow, IDC_CHD_BLOCKORDER, CB_SETCURSEL,
-                           Configuration.ChangeDriveHotPathsFirst ? 1 : 0, 0);
+        SetDlgItemText(HWindow, IDC_CHD_SHOWWSLDRIVEBAR, LoadStr(IDS_CHD_WSL));
+        SetDlgItemText(HWindow, IDC_CHD_BLOCKORDER_LABEL, LoadStr(IDS_CHD_BLOCKORDER));
+        const BOOL wslAvailable = IsWslAvailable();
+        EnableWindow(GetDlgItem(HWindow, IDC_CHD_SHOWWSLDRIVEBAR), wslAvailable);
+        FillBlockOrderList();
 
         const int MODE_ITEMS = 4;
         int modes[MODE_ITEMS] = {TITLE_BAR_MODE_DIRECTORY, TITLE_BAR_MODE_COMPOSITE, TITLE_BAR_MODE_FULLPATH,
@@ -9809,8 +10144,8 @@ void CCfgPageChangeDrive::Transfer(CTransferInfo& ti)
     }
     else
     {
-        int blockOrder = (int)SendDlgItemMessage(HWindow, IDC_CHD_BLOCKORDER, CB_GETCURSEL, 0, 0);
-        Configuration.ChangeDriveHotPathsFirst = blockOrder == 1;
+        ReadBlockOrder(Configuration.ChangeDriveBlockOrder, sizeof(Configuration.ChangeDriveBlockOrder));
+        Configuration.NormalizeChangeDriveBlockOrder();
         int index = (int)SendDlgItemMessage(HWindow, IDC_CHD_MOUNTFOLDERS_MODE, CB_GETCURSEL, 0, 0);
         int modes[4] = {TITLE_BAR_MODE_DIRECTORY, TITLE_BAR_MODE_COMPOSITE, TITLE_BAR_MODE_FULLPATH,
                         MOUNTED_VOLUME_PATH_MODE_NONE};
@@ -9822,7 +10157,9 @@ void CCfgPageChangeDrive::Transfer(CTransferInfo& ti)
             oldChangeDriveMountFoldersName != Configuration.ChangeDriveMountFoldersName ||
             oldChangeDriveMountFoldersDriveBar != Configuration.ChangeDriveMountFoldersDriveBar ||
             oldChangeDriveShowWindowsSandbox != Configuration.ChangeDriveShowWindowsSandbox ||
-            oldChangeDriveHotPathsFirst != Configuration.ChangeDriveHotPathsFirst)
+            oldChangeDriveHotPathsFirst != Configuration.ChangeDriveHotPathsFirst ||
+            strcmp(oldChangeDriveBlockOrder, Configuration.ChangeDriveBlockOrder) != 0 ||
+            oldChangeDriveShowWslDriveBar != Configuration.ChangeDriveShowWslDriveBar)
         {
             PostMessage(MainWindow->HWindow, WM_USER_DRIVES_CHANGE, 0, 0);
         }
@@ -9912,10 +10249,33 @@ CCfgPageChangeDrive::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
     {
     case WM_COMMAND:
     {
+        if (LOWORD(wParam) == IDC_CHD_BLOCKORDER_LABEL)
+        {
+            if (GetFocus() != HBlockList && HBlockList != NULL)
+                SetFocus(HBlockList);
+            switch (HIWORD(wParam))
+            {
+            case TLBHDR_TOP:
+                MoveBlockOrder(TRUE, TRUE);
+                break;
+            case TLBHDR_UP:
+                MoveBlockOrder(TRUE, FALSE);
+                break;
+            case TLBHDR_DOWN:
+                MoveBlockOrder(FALSE, FALSE);
+                break;
+            case TLBHDR_BOTTOM:
+                MoveBlockOrder(FALSE, TRUE);
+                break;
+            }
+            break;
+        }
         if (LOWORD(wParam) == IDC_CHD_SHOWMOUNTFOLDERS && HIWORD(wParam) == BN_CLICKED)
         {
             EnableMountFolderControls();
         }
+        if (LOWORD(wParam) == IDC_CHD_SHOWWSLDRIVEBAR && HIWORD(wParam) == BN_CLICKED)
+            SyncWslBlockOrderRow();
         if (LOWORD(wParam) == IDC_CHD_MOUNTFOLDERS_MODE && HIWORD(wParam) == CBN_SELCHANGE)
             EnableMountFolderControls();
         if (LOWORD(wParam) == IDL_CHD_DRIVES || LOWORD(wParam) == IDL_CHD_SEPARATORS)
@@ -9973,6 +10333,87 @@ CCfgPageChangeDrive::DialogProc(UINT uMsg, WPARAM wParam, LPARAM lParam)
         if (hl != NULL)
             hl->SetActionShowHint(LoadStr(IDS_CHDPLUGINS_HINT));
 
+        HBlockList = GetDlgItem(HWindow, IDC_CHD_BLOCKORDER);
+        if (HBlockList != NULL)
+        {
+            ListView_SetExtendedListViewStyleEx(HBlockList, LVS_EX_FULLROWSELECT, LVS_EX_FULLROWSELECT);
+            LONG style = GetWindowLong(HBlockList, GWL_STYLE);
+            SetWindowLong(HBlockList, GWL_STYLE, style | LVS_NOCOLUMNHEADER);
+            RECT listRect;
+            GetClientRect(HBlockList, &listRect);
+            LVCOLUMN column;
+            memset(&column, 0, sizeof(column));
+            column.mask = LVCF_WIDTH;
+            column.cx = listRect.right - listRect.left;
+            if (column.cx < 1)
+                column.cx = 1;
+            ListView_InsertColumn(HBlockList, 0, &column);
+#ifdef new
+#undef new
+#define RESTORE_CHANGE_DRIVE_ORDER_HEADER_DEBUG_NEW_MACRO
+#endif
+            BlockHeader = new (std::nothrow) CToolbarHeader(HWindow, IDC_CHD_BLOCKORDER_LABEL, HBlockList,
+                                                            TLBHDRMASK_TOP | TLBHDRMASK_UP | TLBHDRMASK_DOWN | TLBHDRMASK_BOTTOM);
+#ifdef RESTORE_CHANGE_DRIVE_ORDER_HEADER_DEBUG_NEW_MACRO
+#define new new (_NORMAL_BLOCK, __FILE__, __LINE__)
+#undef RESTORE_CHANGE_DRIVE_ORDER_HEADER_DEBUG_NEW_MACRO
+#endif
+            if (BlockHeader == NULL)
+                TRACE_E(LOW_MEMORY);
+            else
+                BlockHeader->EnableToolbar(0);
+        }
+
+        if (!IsWslAvailable())
+        {
+            HWND unavailable = GetDlgItem(HWindow, IDC_CHD_SHOWWSLDRIVEBAR);
+            HWND tooltip = CreateWindowEx(0, TOOLTIPS_CLASS, NULL, TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                           CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                           HWindow, NULL, HInstance, NULL);
+            if (tooltip != NULL && unavailable != NULL)
+            {
+                TOOLINFO toolInfo;
+                memset(&toolInfo, 0, sizeof(toolInfo));
+                toolInfo.cbSize = sizeof(toolInfo);
+                toolInfo.uFlags = TTF_SUBCLASS;
+                toolInfo.hwnd = HWindow;
+                toolInfo.uId = IDC_CHD_SHOWWSLDRIVEBAR;
+                toolInfo.hinst = HInstance;
+                static char wslUnavailableTip[300];
+                lstrcpyn(wslUnavailableTip, LoadStr(IDS_CHD_WSL_NOTFOUND), sizeof(wslUnavailableTip));
+                toolInfo.lpszText = wslUnavailableTip;
+                GetWindowRect(unavailable, &toolInfo.rect);
+                MapWindowPoints(NULL, HWindow, (LPPOINT)&toolInfo.rect, 2);
+                SendMessage(tooltip, TTM_ADDTOOL, 0, (LPARAM)&toolInfo);
+                SendMessage(tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 400);
+                SendMessage(tooltip, TTM_SETMAXTIPWIDTH, 0, 300);
+            }
+        }
+
+        break;
+    }
+
+    case WM_SIZE:
+    {
+        const INT_PTR result = CCommonPropSheetPage::DialogProc(uMsg, wParam, lParam);
+        if (HBlockList != NULL)
+        {
+            RECT listRect;
+            GetClientRect(HBlockList, &listRect);
+            int width = listRect.right - listRect.left;
+            if (width < 1)
+                width = 1;
+            ListView_SetColumnWidth(HBlockList, 0, width);
+        }
+        return result;
+    }
+
+    case WM_NOTIFY:
+    {
+        LPNMHDR header = (LPNMHDR)lParam;
+        if (header->idFrom == IDC_CHD_BLOCKORDER &&
+            (header->code == LVN_ITEMCHANGED || header->code == NM_CLICK || header->code == NM_SETFOCUS))
+            EnableBlockOrderButtons();
         break;
     }
 
