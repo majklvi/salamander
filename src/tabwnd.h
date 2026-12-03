@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2023 Open Salamander Authors
 // SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
+// | 2026-12-03 | Support stackable-tab group chips in the tab strip. | Render collapsible group headers and route chip clicks. | | openai/gpt-6-luna-pro |
 // | Date | Summary | Reason | Ticket | Model |
 // | 2026-11-04 | Always scroll the selected tab into view when it is clipped. | Startup cleared the one-shot pending flag while the first tab was still visible, so a later active overflow tab stayed hidden. | | Composer |
 // | 2026-11-04 | Fix first-launch "+" selection and startup overflow scroll-to-active tab. | Clean default config left the new-tab button selected, and initial overflow positioning cleared its pending flag before the selected tab was actually visible. | | Composer |
@@ -51,6 +52,13 @@ public:
     void RefreshDPIResources();
 
     HWND GetTabToolTip() const { return HTabTipWnd; }
+
+    // Sentinel lParam identifying a group chip item (never a real panel ptr).
+    static constexpr LPARAM GroupChipParam = (LPARAM)-2;
+    // Stackable-tab group chips: a chip is a tab item whose lParam is
+    // GroupChipParam. Chips are resolved to a group by their display order
+    // (the Nth chip item corresponds to the Nth non-default group).
+    bool IsChipIndex(int index) const;
 
 protected:
     virtual LRESULT WindowProc(UINT uMsg, WPARAM wParam, LPARAM lParam);
@@ -146,5 +154,4 @@ private:
 
     static RECT GetTabCloseButtonRect(const RECT& tabRect);
     bool ShouldShowCloseButton(int tabIndex, int selectedIndex) const;
-
 };
