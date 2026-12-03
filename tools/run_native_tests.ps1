@@ -4,6 +4,7 @@
 # SPDX-FileCopyrightText: 2026 Open Samandarin Authors
 # SPDX-License-Identifier: GPL-2.0-or-later
 # | Date | Summary | Reason | Ticket | Model |
+# | 2026-12-03 | Run the Same Files folder-dialog contract. | The panel must ask for one or two folders and must read the other panel. | | Grok 4.7 |
 # | 2026-12-03 | Run the DiskMap region allocator regression. | Large volume scans must grow past the old 256-block ceiling without corrupting memory. | | Grok 4.7 |
 # | 2026-11-28 | Run the Internal Viewer menu keyboard regression. | Keep Alt mnemonics and F10 working with the custom viewer menu. | https://github.com/KRtkovo-eu-AI/salamander/issues/862 | openrouter/openai/gpt-6-luna-pro |
 # | 2026-11-26 | Run the working-directory history metadata test. | Cover persisted source identity and last-known captions in native CI. | https://github.com/KRtkovo-eu-AI/salamander/issues/867 | GPT-6 |
@@ -1073,6 +1074,14 @@ try {
             Name = 'diskmap_region_allocator_tests'
             ClassName = 'native-generated'
             Arguments = @('-B', (Join-Path $repositoryRoot 'src\tests\diskmap_region_allocator_tests.py'), '--configuration', $Configuration)
+        },
+        @{
+            Name = 'same_files_contract_tests'
+            Arguments = @(
+                '-B',
+                (Join-Path $repositoryRoot `
+                    'src\tests\same_files_contract_tests.py')
+            )
         }
     )) {
         Write-Host "Running $($contractTest.Name)..."
