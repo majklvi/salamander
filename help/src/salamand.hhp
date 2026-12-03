@@ -26,8 +26,8 @@ $global_ssdefault=,"salamand.hhc","salamand.hhk","hh\salamand\introduction_intro
 hh\salamand\security_administrator.htm
 hh\salamand\images\opensal.png
 hh\salamand\images\samandarin.png
-hh\salamand\samandarin_help.css
-hh\salamand\samandarin_help_shared.css
+hh\samandarin_help.css
+hh\samandarin_help_shared.css
 
 [ALIAS]
 IDH_INTRODUCTION=hh\salamand\introduction_intro.htm
