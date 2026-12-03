@@ -1,0 +1,354 @@
+# SPDX-FileCopyrightText: 2026 Open Samandarin Authors
+# SPDX-License-Identifier: GPL-2.0-or-later
+# | Date | Summary | Reason | Ticket | Model |
+# | 2026-12-03 | Match contracts to the checksum provider facade and null-progress behavior. | The scanner receives the host API through a closure and can run without a native progress session. | | openrouter/openai/gpt-6-luna-pro |
+# | 2026-12-03 | Require full-file dual hashing in one pass. | Avoid edge sampling and repeated reads while rejecting same-size non-matches. | | openrouter/openai/gpt-6-luna-pro |
+# | 2026-12-03 | Require per-extension hidden operation status and PNG row icons. | Same Files hides transfer-only text and publishes Salamatrix native icons. | | openrouter/openai/gpt-6-luna-pro |
+# | 2026-12-03 | Require a flat duplicate list and a sampled hash. | The panel must show every copy, and a shared prefix must not count as the same file. | | Grok 4.7 |
+# | 2026-12-03 | Require the copy progress dialog for a duplicate search. | The scan must show the current file, both bars, and pause. | | Grok 4.7 |
+# | 2026-12-03 | Require Salamatrix storage for the saved search. | The result must not stay in a private AppData folder. | | Grok 4.7 |
+# | 2026-12-03 | Require the Salamatrix file operation and file icon. | Delete and panel icons must use the framework features other extensions already use. | | Grok 4.7 |
+# | 2026-12-03 | Guard file progress, shared status writes, and protected reads. | A scan must stay visible and must not fail because the panel is reading its status. | | Grok 4.7 |
+# | 2026-12-03 | Guard the Same Files folder dialog and two-folder compare. | A prompt row opened Explorer, and the other panel was reported as not a disk folder. | | Grok 4.7 |
+"""Same Files asks for folders in a Salamatrix dialog and compares two trees."""
+import ctypes
+import hashlib
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+EXTENSION = ROOT / "src" / "extensions" / "same-files"
+LOCALES = EXTENSION / "locales"
+STRINGS = (
+    "folderHint", "firstFolder", "secondFolder", "browse",
+    "ok", "cancel", "needFolder", "sameFolder",
+    "protectedRead", "protectedSkipped", "lockedFiles",
+    "listingOperation", "hashOperation", "matchingOperation",
+)
+
+
+def fail(message):
+    print("FAIL:", message)
+    raise SystemExit(1)
+
+
+def require(text, pattern, message):
+    if pattern not in text:
+        fail(message)
+
+
+def function_source(text, name):
+    marker = f"function {name}"
+    start = text.find(marker)
+    if start < 0:
+        fail(f"{name} is missing")
+    next_function = text.find("\nfunction ", start + len(marker))
+    if next_function < 0:
+        next_function = len(text)
+    return text[start:next_function]
+
+
+def forbid_status_delete(text):
+    writer = function_source(text, "Write-AtomicText")
+    if "[IO.File]::Delete" in writer or "[IO.File]::Replace" in writer:
+        fail("the status writer must not delete or replace a file a reader may hold")
+
+
+def main():
+    manifest = json.loads((EXTENSION / "extension.json").read_text(encoding="utf-8"))
+    capabilities = manifest["capabilities"]
+    if "panels.read" not in capabilities:
+        fail("Same Files cannot read the other panel without panels.read")
+    actions = manifest["fileSystems"][0]["actions"]
+    show = next(item for item in actions if item.get("id") == "showLocation")
+    if show.get("default") is not True or show.get("refresh") is not True:
+        fail("double-click must refresh after the folder dialog replaces Explorer")
+    scan = next(item for item in actions if item.get("id") == "scanFolder")
+    if scan.get("panelMenu") is not True or scan.get("handler") != "scanFolder":
+        fail("Choose folders must stay on the panel menu")
+
+    main_script = (EXTENSION / "main.ps1").read_text(encoding="utf-8")
+    require(main_script, "folderpicker", "the folder dialog must use the Salamatrix folder picker")
+    require(main_script, "function Get-OtherDiskFolder", "Scan other panel must resolve a disk folder")
+    require(main_script, "StartsWith('note~')", "the prompt row must not open Explorer")
+    require(main_script, "function Read-SearchFolders", "one dialog collects one or two folders")
+    if "System.Windows.Forms" in main_script or "PickFolder(" in main_script:
+        fail("Same Files must use the Salamatrix dialog instead of a private or single-folder picker")
+    require(main_script, "OperationProgress",
+            "the search must open the file-operation progress dialog")
+    require(main_script,
+            "OperationProgress([string]$Text.searchTitle, $true)",
+            "Same Files must show its operation-specific status in the native dialog")
+    require(main_script, "$checksumApi.HashFile",
+            "Same Files must use the Salamatrix Checksum capability for candidate hashes")
+    require(main_script, "$hashProvider = {",
+            "Same Files must pass the checksum provider into its scanner")
+    require(main_script, "@('SHA256', 'SHA512')",
+            "Same Files must request both full-content digests")
+    require(main_script, "cancelPath = $cancelPath",
+            "the native hash worker must observe the Same Files stop flag")
+    require(main_script, "pause.flag",
+            "pause in the progress dialog must reach the scanner")
+    require(main_script, "if ($null -eq $Progress) { return $true }",
+            "a missing progress dialog must not block the panel")
+    require(main_script, "BeginElevatedRead",
+            "protected files must use one elevated read")
+    if "files.read" not in capabilities:
+        fail("Same Files cannot read protected files without files.read")
+    if "file-operations" not in capabilities:
+        fail("Same Files must delete through the Salamatrix file operation")
+    if "icons" not in capabilities:
+        fail("Same Files must use the Salamatrix file icon feature")
+    if "storage" not in capabilities:
+        fail("Same Files must keep its result in Salamatrix storage")
+    require(main_script, "function Write-StoredText",
+            "the saved search must use Salamatrix storage")
+    require(main_script, "GetTempPath",
+            "the scanner scratch folder must be temporary")
+    if "Get-SameFilesDirectory" in main_script:
+        fail("Same Files must not keep a private AppData directory")
+    require(main_script, "file_operations",
+            "delete must use the Salamatrix file operation")
+    require(main_script, "DeletePaths",
+            "delete must use the explicit-path file operation")
+    require(main_script, "fileIcon",
+            "panel rows must use the Salamatrix file icon")
+    require(main_script, "function Get-DuplicateIconPngMap",
+            "duplicate rows must request native Salamatrix PNG icons")
+    manifest_hash = next(
+        column for column in manifest["fileSystems"][0].get("columns", [])
+        if column.get("id") == "hash")
+    require(manifest_hash.get("description", ""), "SHA-256 and SHA-512",
+            "the hash column must identify both content hashes")
+    icons = function_source(main_script, "Get-DuplicateIconPngMap")
+    require(icons, "$iconsApi.Lookup($batch.ToArray(), 48, $true)",
+            "duplicate rows must use the batched Salamatrix icon lookup result")
+    require(icons, "Get-ObjectProperty $response 'icons'",
+            "duplicate rows must consume the native lookup's icon records")
+    require(main_script, "-IconPng $iconPng",
+            "duplicate rows must pass lookup PNGs through the filesystem item field")
+    require(main_script, "maxBatchBytes = 700 * 1024",
+            "PNG-bearing duplicate rows must keep host frames below the protocol limit")
+    forbid_status_delete(main_script)
+
+    scan_script = (EXTENSION / "scan.ps1").read_text(encoding="utf-8")
+    require(scan_script, "$secondSizes", "two folders are compared separately from one folder")
+    require(scan_script, "secondHashes", "a compare keeps only content that exists in both folders")
+    require(scan_script, ',"sha256":',
+            "recovery rows must keep the SHA-256 lookup key alongside the dual-hash key")
+    writer = function_source(scan_script, "Write-AtomicText")
+    require(writer, "[IO.FileShare]::ReadWrite",
+            "the scanner status writer must allow the panel to read concurrently")
+    require(scan_script, "pause.flag",
+            "the scanner must wait while the progress dialog is paused")
+    require(scan_script, "fileDone",
+            "the scanner must report progress inside the current file")
+    require(scan_script, "$script:HashProvider",
+            "the scanner must accept the Salamatrix checksum provider")
+    require(scan_script, "Get-ScanOperationText",
+            "the status file and operation dialog must identify the active scan phase")
+    require(scan_script, "$script:HashBuffer",
+            "the scanner must reuse one hash buffer")
+    require(scan_script, "$script:Sha256Algorithm",
+            "the scanner must compute a SHA-256 digest")
+    require(scan_script, "$script:Sha512Algorithm",
+            "the scanner must compute a SHA-512 digest")
+    for obsolete in ("$script:PartialBytes", "Add-SampledHashes", "Add-FullHashes",
+                     "Get-SampleKey", "function Get-ContentHash {"):
+        if obsolete in scan_script:
+            fail(f"the scanner must not retain sample or second-pass hashing: {obsolete}")
+    require(scan_script, "FindFirstFileExW",
+            "directory listing must read each file name and size once")
+    hasher = function_source(scan_script, "Get-ContentHashes")
+    require(hasher, "[IO.FileShare]::Read",
+            "hash reads must prevent concurrent writers from changing bytes mid-hash")
+    require(hasher, "$sha256.TransformBlock",
+            "SHA-256 must process every streamed file block")
+    require(hasher, "$sha512.TransformBlock",
+            "SHA-512 must process the same streamed file blocks")
+    require(hasher, "$sha256.TransformFinalBlock",
+            "SHA-256 must finalize after the entire file is read")
+    require(hasher, "$sha512.TransformFinalBlock",
+            "SHA-512 must finalize after the entire file is read")
+    require(hasher, "while ($remaining -gt 0)",
+            "hashing must read the full file rather than sample its edges")
+    if ".Seek(" in hasher or "SeekOrigin" in hasher:
+        fail("full-file hashing must not seek to a sample region")
+    if "New-Object byte[] 1048576" in hasher or "$sha256.Dispose()" in hasher or "$sha512.Dispose()" in hasher:
+        fail("each file must not allocate or destroy its own hash")
+    if "$sha256.Initialize()" not in hasher or "$sha512.Initialize()" not in hasher:
+        fail("both shared hashes must be reset for every file")
+    content_hashes = function_source(scan_script, "Add-ContentHashes")
+    require(content_hashes, "Get-ContentHashes ([string]$path) $size",
+            "each same-size candidate must be fully hashed once")
+    require(main_script, "function Get-ContentSha256",
+            "protected-file recovery must keep using the host SHA-256 lookup")
+    repair = function_source(main_script, "Repair-ProtectedDuplicates")
+    require(repair, "Get-ContentSha256 $group",
+            "recovery must look up existing dual-hash groups by their SHA-256 digest")
+    require(repair, "Get-ContentSha256 $row",
+            "recovery catalogs must expose the primary SHA-256 lookup digest")
+    forbid_status_delete(scan_script)
+    listing = function_source(main_script, "Show-DuplicateListing")
+    rows = function_source(main_script, "Add-ListedDuplicateFiles")
+    if "-Directory $true" in listing:
+        fail("duplicate copies must be separate files, not one folder per set")
+    if "'f~' +" not in rows:
+        fail("every copy needs its own panel id")
+    running = listing.find("$state -eq 'running'")
+    listed = listing.find("$listed = ConvertTo-ItemArray")
+    early = listing.find("\n        return", running)
+    if running < 0 or listed < 0 or early < 0 or early > listed:
+        fail("a running search must keep the status row until every copy can be listed")
+
+    for locale in sorted(LOCALES.glob("*.json")):
+        document = json.loads(locale.read_text(encoding="utf-8-sig"))
+        strings = document["strings"]
+        missing = [name for name in STRINGS if not strings.get(name)]
+        if missing:
+            fail(f"{locale.name} is missing {', '.join(missing)}")
+        title = document["fileSystems"]["duplicates"]["actions"]["scanFolder"]
+        if title.endswith("...") is False or not title.strip():
+            fail(f"{locale.name} has no folder action title")
+
+    with tempfile.TemporaryDirectory(prefix="same-files-") as temp:
+        folder = Path(temp)
+        left = folder / "left"
+        right = folder / "right"
+        data = folder / "data"
+        left.mkdir()
+        right.mkdir()
+        data.mkdir()
+        (left / "same.txt").write_bytes(b"hello")
+        (left / "pair.txt").write_bytes(b"hello")
+        (left / "only-left.txt").write_bytes(b"aaa")
+        (right / "same-right.txt").write_bytes(b"hello")
+        (right / "only-right.txt").write_bytes(b"bbb")
+        run_scan(data, [str(left)])
+        single = read_groups(data)
+        if len(single) != 1 or set(names(single[0])) != {"same.txt", "pair.txt"}:
+            fail(f"one folder should list only its own duplicate, got {single}")
+        expected_hash = (
+            hashlib.sha256(b"hello").hexdigest().upper() + ":" +
+            hashlib.sha512(b"hello").hexdigest().upper())
+        if single[0].get("hash") != expected_hash:
+            fail("duplicate groups must store both complete content hashes")
+        run_scan(data, [str(left), str(right)])
+        compared = read_groups(data)
+        if len(compared) != 1 or set(names(compared[0])) != {"same.txt", "pair.txt", "same-right.txt"}:
+            fail(f"two folders should list the shared content, got {compared}")
+        shared = folder / "shared"
+        shared.mkdir()
+        (shared / "same.txt").write_bytes(b"hello")
+        (shared / "pair.txt").write_bytes(b"hello")
+        status = data / "status.json"
+        status.write_text('{"state":"running"}', encoding="utf-8")
+        kernel32, handle = hold_shared(status)
+        try:
+            run_scan(data, [str(shared)])
+        finally:
+            close_shared(kernel32, handle)
+        held = read_groups(data)
+        if len(held) != 1 or set(names(held[0])) != {"same.txt", "pair.txt"}:
+            fail(f"a shared status file should not stop the scan, got {held}")
+        prefix = b"P" * 65536
+        wide = folder / "wide"
+        other = folder / "wide-right"
+        wide.mkdir()
+        other.mkdir()
+        (wide / "same-a.bin").write_bytes(prefix + b"SAME")
+        (wide / "same-b.bin").write_bytes(prefix + b"SAME")
+        (wide / "full-a.bin").write_bytes(prefix + b"AAA")
+        (wide / "full-b.bin").write_bytes(prefix + b"BBB")
+        (wide / "only.bin").write_bytes(prefix + b"ONLY")
+        edge_prefix = b"E" * 32768
+        edge_suffix = b"Z" * 32768
+        (wide / "middle-a.bin").write_bytes(edge_prefix + b"A" * 1024 + edge_suffix)
+        (wide / "middle-b.bin").write_bytes(edge_prefix + b"B" * 1024 + edge_suffix)
+        run_scan(data, [str(wide)])
+        full_hashed = read_groups(data)
+        if len(full_hashed) != 1 or set(names(full_hashed[0])) != {"same-a.bin", "same-b.bin"}:
+            fail(f"full-file hashes must reject same-size files with different contents, got {full_hashed}")
+        large = folder / "large"
+        large.mkdir()
+        large_content = bytes(index & 0xff for index in range(2 * 1024 * 1024 + 4096))
+        changed_content = bytearray(large_content)
+        changed_content[1024 * 1024 + 17] ^= 0xff
+        (large / "large-a.bin").write_bytes(large_content)
+        (large / "large-b.bin").write_bytes(large_content)
+        (large / "large-middle-diff.bin").write_bytes(changed_content)
+        run_scan(data, [str(large)])
+        streamed = read_groups(data)
+        if len(streamed) != 1 or set(names(streamed[0])) != {"large-a.bin", "large-b.bin"}:
+            fail(f"dual hashes must cover every streamed block, got {streamed}")
+        (other / "same-c.bin").write_bytes(prefix + b"SAME")
+        (other / "tail.bin").write_bytes(prefix + b"AAA")
+        run_scan(data, [str(wide), str(other)])
+        compared_wide = read_groups(data)
+        found = {frozenset(names(group)) for group in compared_wide}
+        expected = {
+            frozenset({"same-a.bin", "same-b.bin", "same-c.bin"}),
+            frozenset({"full-a.bin", "tail.bin"}),
+        }
+        if found != expected:
+            fail(f"two folders must compare complete file contents, got {compared_wide}")
+    print("PASS: Same Files folder dialog and compare")
+    return 0
+
+
+def names(group):
+    return [Path(path).name for path in group["paths"]]
+
+
+def read_groups(data):
+    document = json.loads((data / "groups.json").read_text(encoding="utf-8-sig"))
+    omitted = json.loads((data / "omitted.json").read_text(encoding="utf-8-sig"))
+    for name in ("deniedDirectories", "deniedFiles", "lockedFiles"):
+        if not isinstance(omitted.get(name), list):
+            fail(f"omitted.json has no {name} list")
+    return document["groups"]
+
+
+def hold_shared(path):
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    handle = kernel32.CreateFileW(
+        str(path), 0x80000000, 0x1 | 0x2, None, 3, 0x80, None)
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        fail(f"could not hold {path}")
+    return kernel32, handle
+
+
+def close_shared(kernel32, handle):
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.CloseHandle(handle)
+
+
+def run_scan(data, roots):
+    request = {"root": roots[0], "roots": roots}
+    (data / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    cancel = data / "cancel.flag"
+    if cancel.exists():
+        cancel.unlink()
+    completed = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-File", str(EXTENSION / "scan.ps1"),
+         "-DataDir", str(data)],
+        cwd=str(EXTENSION),
+        timeout=60,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        fail(completed.stdout + completed.stderr)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
