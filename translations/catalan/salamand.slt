@@ -4507,6 +4507,7 @@ SLGINCOMPLETE,""
 14715,1,"Accés denegat. Crear llista de fitxers com a administrador?"
 14716,1,"Certes carpetes protegides no s'han pogut identificar amb seguretat ni obrir. Llista incompleta. Primera carpeta:"
 14717,1,"Una carpeta protegida té més de 4096 elements. La llista és incompleta."
+14718,1,"Aquest element ja és a la paperera de reciclatge. Trieu la supressió permanent per eliminar-lo."
 14719,1,"Vista de branca - %I64u fitxers; resultats incomplets"
 
 [STRINGTABLE 199]
@@ -4588,6 +4589,11 @@ SLGINCOMPLETE,""
 15011,1,"Subsistema de Windows per a &Linux"
 15012,1,"No s'ha trobat el Subsistema de Windows per a Linux."
 15013,1,"&Ordre al menú Canvia la unitat:"
+15014,1,"L’Explorador de fitxers pot demanar que es concedeixi al vostre compte accés permanent a la carpeta protegida i al seu contingut."
+15015,1,"Carpeta superior accessible més propera"
+15016,1,"Superior"
+15017,1,"Protegida"
+15018,1,"L’Explorador de fitxers no pot obrir aquesta carpeta directament."
 
 [STRINGTABLE 205]
 15120,1,"Estableix com a espai de treball del projecte"

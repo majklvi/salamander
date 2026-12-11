@@ -4507,6 +4507,7 @@ SLGINCOMPLETE,""
 14715,1,"Acesso negado. Criar esta lista de arquivos como administrador?"
 14716,1,"Não foi possível identificar com segurança algumas pastas protegidas; elas não foram abertas. A listagem está incompleta. Primeira pasta:"
 14717,1,"Uma pasta protegida contém mais de 4096 itens. Sua listagem está incompleta."
+14718,1,"Este item já está na Reciclagem. Para o remover, escolha a eliminação permanente."
 14719,1,"Visualização em árvore - %I64u arquivos; os resultados podem estar incompletos"
 
 [STRINGTABLE 199]
@@ -4588,6 +4589,11 @@ SLGINCOMPLETE,""
 15011,1,"Subsistema Windows para &Linux"
 15012,1,"O Subsistema Windows para Linux não foi encontrado."
 15013,1,"&Ordem no menu Mudar unidade:"
+15014,1,"O Explorador de Ficheiros pode pedir que seja concedido à sua conta acesso permanente à pasta protegida e ao respetivo conteúdo."
+15015,1,"Pasta superior acessível mais próxima"
+15016,1,"Pasta superior"
+15017,1,"Pasta protegida"
+15018,1,"O Explorador de Ficheiros não consegue abrir esta pasta diretamente."
 
 [STRINGTABLE 205]
 15120,1,"Definir como espaço de trabalho do projeto"

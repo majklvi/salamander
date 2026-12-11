@@ -4507,6 +4507,7 @@ SLGINCOMPLETE,""
 14715,1,"Accesso negato. Creare questo elenco di file come amministratore?"
 14716,1,"Impossibile verificare l’identità di alcune cartelle protette. Non sono state aperte; l’elenco è incompleto. Prima cartella:"
 14717,1,"Una cartella protetta contiene più di 4096 elementi. Il suo elenco è incompleto."
+14718,1,"Questo elemento è già nel Cestino. Per rimuoverlo, scegli l’eliminazione definitiva."
 14719,1,"Branch View - %I64u file; il risultato potrebbe essere incompleto"
 
 [STRINGTABLE 199]
@@ -4588,6 +4589,11 @@ SLGINCOMPLETE,""
 15011,1,"Sottosistema Windows per &Linux"
 15012,1,"Sottosistema Windows per Linux non trovato."
 15013,1,"&Ordine nel menu Cambia unità:"
+15014,1,"Esplora file potrebbe chiedere di concedere al tuo account l’accesso permanente alla cartella protetta e al suo contenuto."
+15015,1,"Cartella superiore accessibile più vicina"
+15016,1,"Cartella superiore"
+15017,1,"Cartella protetta"
+15018,1,"Esplora file non può aprire direttamente questa cartella."
 
 [STRINGTABLE 205]
 15120,1,"Imposta come area di lavoro del progetto"

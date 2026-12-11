@@ -4507,6 +4507,7 @@ SLGINCOMPLETE,""
 14715,1,"Přístup byl odepřen. Vytvořit tento seznam souborů jako správce?"
 14716,1,"Identitu některých chráněných složek nelze ověřit. Nebyly otevřeny; výpis je neúplný. První složka:"
 14717,1,"Chráněná složka obsahuje více než 4096 položek. Její výpis je neúplný."
+14718,1,"Tato položka už je v Koši. Pokud ji chcete odstranit, zvolte trvalé smazání."
 14719,1,"Branch View - %I64u souborů; výsledek může být neúplný"
 
 [STRINGTABLE 199]
@@ -4588,6 +4589,11 @@ SLGINCOMPLETE,""
 15011,1,"Podsystém Windows pro &Linux"
 15012,1,"Podsystém Windows pro Linux nebyl nalezen."
 15013,1,"&Pořadí v nabídce Změnit jednotku:"
+15014,1,"Při otevření chráněné složky může Průzkumník požádat o trvalé udělení přístupu vašemu účtu k této složce a jejímu obsahu."
+15015,1,"Otevřít nejbližší čitelnou nadřazenou složku"
+15016,1,"&Nadřazená"
+15017,1,"&Chráněná"
+15018,1,"Průzkumník nemůže tuto složku otevřít přímo."
 
 [STRINGTABLE 205]
 15120,1,"Nastavit jako pracovní prostor projektu"

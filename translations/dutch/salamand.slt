@@ -4507,6 +4507,7 @@ SLGINCOMPLETE,""
 14715,1,"Toegang is geweigerd. Deze bestandslijst als administrator maken?"
 14716,1,"De identiteit van sommige beveiligde mappen kan niet worden gecontroleerd. Ze zijn niet geopend; de lijst is onvolledig. Eerste map:"
 14717,1,"Een beveiligde map bevat meer dan 4096 items. De lijst is onvolledig."
+14718,1,"Dit item staat al in de Prullenbak. Kies permanent verwijderen om het weg te halen."
 14719,1,"Branch View - %I64u bestanden; resultaat mogelijk onvolledig"
 
 [STRINGTABLE 199]
@@ -4588,6 +4589,11 @@ SLGINCOMPLETE,""
 15011,1,"Windows-subsysteem voor &Linux"
 15012,1,"Windows-subsysteem voor Linux is niet gevonden."
 15013,1,"&Volgorde in het menu Station wijzigen:"
+15014,1,"Verkenner kan vragen om uw account permanent toegang te geven tot de beveiligde map en de inhoud ervan."
+15015,1,"Dichtstbijzijnde toegankelijke bovenliggende map"
+15016,1,"Bovenliggende map"
+15017,1,"Beveiligde map"
+15018,1,"Verkenner kan deze map niet rechtstreeks openen."
 
 [STRINGTABLE 205]
 15120,1,"Instellen als projectwerkruimte"
